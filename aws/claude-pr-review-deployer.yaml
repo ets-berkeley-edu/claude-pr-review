@@ -19,6 +19,9 @@ Description: >-
 # - IAM: write access to nothing but the review role's trust policy (UpdateAssumeRolePolicy), plus reads of that
 #   role. A change set that touches the role's permissions, the SNS topic or anything else fails and rolls back.
 # - The update-trust workflow also refuses any change set that is not exactly one Modify of ReviewRole.
+#
+# Tested December 3, 2026 in a sandbox account: adding and removing a repo work with exactly these permissions
+# (CloudTrail showed no denied calls), and the IAM policy simulator denies everything beyond them.
 
 Parameters:
   GitHubDeploySubject:
@@ -76,7 +79,9 @@ Resources:
                   - cloudformation:GetTemplate
                 Resource:
                   - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ReviewStackName}/*
-                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:changeSet/*/*
+                  # Only change sets named by scripts/update-trust.sh, so this role can't run anyone else's
+                  # pending change set (on another stack, perhaps with a service role).
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:changeSet/allowlist-*/*
               - Sid: OnlyTheReviewRolesTrustPolicy
                 # The only IAM write. With a template of its own, a change set still can't do more than this: any
                 # other resource change needs permissions this role lacks, so it fails and rolls back.
