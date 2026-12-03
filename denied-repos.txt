@@ -1,0 +1,12 @@
+# Repos that may never be added to allowed-repos.txt, public or private.
+#
+# One <owner>/<name> per line. Above each line, a comment with the date, why, and who decided; scripts/trust.py
+# shows it when it refuses the repo. scripts/add-repo and the Check allowlist and Update review role trust
+# workflows all refuse a repo listed here. To deny a repo that is already allowed, remove it from
+# allowed-repos.txt in the same pull request; merging then takes it off the role.
+#
+# Example:
+#   # 2026-12-10: holds production data exports; decided by <name>.
+#   ets-berkeley-edu/some-repo
+#
+# No repos are denied yet.

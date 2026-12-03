@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Manage the list of repos the github-claude-pr-review role trusts (allowed-repos.txt).
+"""Manage the list of repos the github-claude-pr-review role trusts (allowed-repos.txt), and the repos that may
+never be on it (denied-repos.txt).
 
 Standard library only. Subcommands:
 
-  check [--online] [--file F]  Validate allowed-repos.txt (or F): format, org, no wildcards, no duplicates,
-                           and the size of the trust policy it produces. --online also asks GitHub (gh CLI) that
+  check [--online] [--file F] [--denied D]
+                           Validate allowed-repos.txt (or F): format, org, no wildcards, no duplicates, no repo
+                           listed in denied-repos.txt (or D), and the size of the trust policy it produces. --online also asks GitHub (gh CLI) that
                            each subject is what GitHub issues; repos this token can't read are reported, not failed.
   resolve OWNER/REPO       Print the repo's OIDC subject prefix, from GitHub (gh CLI).
+  denied OWNER/REPO        Exit 1, with the reason, if the repo is in denied-repos.txt; otherwise exit 0.
   render                   Print the comma-separated GitHubSubjects value.
   params STACK_JSON        From `aws cloudformation describe-stacks` output, print the --parameters JSON for a change
                            set: GitHubSubjects from allowed-repos.txt, every other parameter UsePreviousValue.
@@ -32,6 +35,7 @@ from pathlib import Path
 ORG = os.environ.get("ALLOWLIST_ORG", "ets-berkeley-edu")
 ORG_ID = os.environ.get("ALLOWLIST_ORG_ID", "283538")
 ALLOWLIST = Path(__file__).resolve().parent.parent / "allowed-repos.txt"
+DENYLIST = Path(__file__).resolve().parent.parent / "denied-repos.txt"
 
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 # repo:ORG/NAME (default subject) or repo:ORG@ORG_ID/NAME@REPO_ID (immutable subject).
@@ -84,8 +88,42 @@ def parse(path: Path) -> tuple[list[Entry], list[str]]:
     return entries, errors
 
 
-def validate(entries: list[Entry], path: Path = ALLOWLIST) -> list[str]:
+class Denied:
+    def __init__(self, line_no: int, repo: str, reason: str):
+        self.line_no = line_no
+        self.repo = repo
+        self.reason = reason
+
+
+def parse_denied(path: Path) -> tuple[dict[str, Denied], list[str]]:
+    """One <owner>/<name> per line. The comment lines right above an entry are its reason."""
+    denied: dict[str, Denied] = {}
     errors: list[str] = []
+    if not path.is_file():
+        return denied, [f"{path.name} is missing; it must exist, even with no repos in it"]
+    comment: list[str] = []
+    for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line:
+            comment = []
+            continue
+        if line.startswith("#"):
+            comment.append(line.lstrip("#").strip())
+            continue
+        owner, _, name = line.partition("/")
+        if len(line.split()) != 1 or owner != ORG or not NAME_RE.match(name):
+            errors.append(f"{path.name}:{n}: expected one {ORG}/<name> per line, got {line!r}")
+        elif line.lower() in denied:
+            errors.append(f"{path.name}:{n}: {line} is already on line {denied[line.lower()].line_no}")
+        else:
+            denied[line.lower()] = Denied(n, line, " ".join(comment) or "no reason given")
+        comment = []
+    return denied, errors
+
+
+def validate(entries: list[Entry], path: Path = ALLOWLIST, denied: dict[str, Denied] | None = None) -> list[str]:
+    errors: list[str] = []
+    denied = denied or {}
     seen_repos: dict[str, int] = {}
     seen_subjects: dict[str, int] = {}
     for e in entries:
@@ -108,6 +146,11 @@ def validate(entries: list[Entry], path: Path = ALLOWLIST) -> list[str]:
         if bool(m["owner_id"]) != bool(m["repo_id"]):
             errors.append(f"{where}: subject {e.subject!r} mixes the default and immutable forms")
         key = e.repo.lower()
+        if key in denied:
+            d = denied[key]
+            errors.append(
+                f"{where}: {e.repo} is denied (denied-repos.txt:{d.line_no}: {d.reason}); remove it from {path.name}"
+            )
         if key in seen_repos:
             errors.append(f"{where}: {e.repo} is already on line {seen_repos[key]}")
         seen_repos[key] = e.line_no
@@ -157,10 +200,22 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_denied(args: argparse.Namespace) -> int:
+    denied, errors = parse_denied(Path(args.denied))
+    if errors:
+        return fail(errors)
+    d = denied.get(args.repo.lower())
+    if d:
+        return fail([f"{args.repo} is denied (denied-repos.txt:{d.line_no}: {d.reason})"])
+    return 0
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     path = Path(args.file)
-    entries, errors = parse(path)
-    errors += validate(entries, path)
+    denied, errors = parse_denied(Path(args.denied))
+    entries, more = parse(path)
+    errors += more
+    errors += validate(entries, path, denied)
     size = trust_policy_size(entries)
     if size > args.max_policy_chars:
         errors.append(
@@ -184,8 +239,10 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def load_entries_or_exit() -> list[Entry]:
-    entries, errors = parse(ALLOWLIST)
-    errors += validate(entries)
+    denied, errors = parse_denied(DENYLIST)
+    entries, more = parse(ALLOWLIST)
+    errors += more
+    errors += validate(entries, ALLOWLIST, denied)
     if errors:
         raise SystemExit(fail(errors))
     return entries
@@ -248,7 +305,12 @@ def main() -> int:
     p.add_argument("--online", action="store_true")
     p.add_argument("--max-policy-chars", type=int, default=TRUST_POLICY_LIMIT)
     p.add_argument("--file", default=str(ALLOWLIST))
+    p.add_argument("--denied", default=str(DENYLIST))
     p.set_defaults(func=cmd_check)
+    p = sub.add_parser("denied")
+    p.add_argument("repo")
+    p.add_argument("--denied", default=str(DENYLIST))
+    p.set_defaults(func=cmd_denied)
     p = sub.add_parser("resolve")
     p.add_argument("repo")
     p.set_defaults(func=cmd_resolve)

@@ -9,6 +9,7 @@ Amazon Bedrock; GitHub authenticates to AWS with OIDC, so no AWS keys or Anthrop
 | Reusable review workflow (prompt, model, tools) | [.github/workflows/claude-review.yml](.github/workflows/claude-review.yml) | This repo, `ets-berkeley-edu/claude-pr-review` |
 | Caller workflow, ~20 lines | [examples/caller-claude-review.yml](examples/caller-claude-review.yml) | Each repo that opts in |
 | The repos the role trusts | [allowed-repos.txt](allowed-repos.txt) | This repo; a merge to main updates the role |
+| Repos that may never be added | [denied-repos.txt](denied-repos.txt) | This repo; empty for now |
 | Deployer role (changes only the review role's trust list) | [aws/claude-pr-review-deployer.yaml](aws/claude-pr-review-deployer.yaml) | CloudFormation stack, once per AWS account |
 | Allowlist workflows and tools | [update-trust.yml](.github/workflows/update-trust.yml), [check-allowlist.yml](.github/workflows/check-allowlist.yml), [scripts/](scripts/) | This repo |
 
@@ -90,8 +91,9 @@ private repo may hold data that must not leave GitHub: the script refuses it unl
 note must say who cleared it (for example "Code only; cleared by the system owner, 2026-12-10"). Its allowlist
 pull request is labeled so the reviewer checks that. The script:
 
-1. Looks up the repo's OIDC subject and visibility on GitHub and checks it (`scripts/trust.py check`: right org,
-   no wildcards or duplicates, and the trust policy still fits IAM's size limit).
+1. Refuses a repo listed in [denied-repos.txt](denied-repos.txt). Looks up the repo's OIDC subject and visibility on
+   GitHub and checks it (`scripts/trust.py check`: right org, no wildcards or duplicates, not denied, and the trust
+   policy still fits IAM's size limit).
 2. Opens a pull request here adding the repo to [allowed-repos.txt](allowed-repos.txt). Once it's reviewed and
    merged, **Update review role trust** updates the role. Nobody touches AWS.
 3. Opens a pull request in the repo adding `.github/workflows/claude-review.yml`, pinned to this repo's `main`
@@ -102,6 +104,11 @@ pull request is labeled so the reviewer checks that. The script:
 Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
 
 To remove a repo, delete its line from `allowed-repos.txt` in a pull request; the merge removes it from the role.
+
+To deny a repo, public or private, add it to [denied-repos.txt](denied-repos.txt) with a comment saying why and who
+decided. `add-repo`, the **Check allowlist** pull request check and **Update review role trust** all refuse a denied
+repo, including one added to `allowed-repos.txt` by hand. If it's already allowed, remove it from
+`allowed-repos.txt` in the same pull request.
 
 **Size limit.** IAM allows a 2,048-character trust policy by default, about 22 repos. `scripts/trust.py check`
 fails before that; then ask Ops to raise the account's "Role trust policy length" quota to 4,096 (about 48 repos)

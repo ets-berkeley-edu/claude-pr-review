@@ -8,7 +8,8 @@
 # for Bedrock (e.g. "Code only; cleared by <system owner>, 2026-12-10").
 #
 # It:
-#   1. Looks up the repo's OIDC subject and visibility on GitHub and checks it against allowed-repos.txt's rules.
+#   1. Refuses a repo in denied-repos.txt (as on main). Looks up the repo's OIDC subject and visibility on GitHub
+#      and checks it against allowed-repos.txt's rules.
 #   2. Opens a pull request here adding the repo to allowed-repos.txt. Merging it updates the AWS role (workflow
 #      update-trust); nobody needs to touch AWS.
 #   3. Opens a pull request in the repo adding .github/workflows/claude-review.yml, pinned to SHA (default: this
@@ -53,6 +54,11 @@ self="ets-berkeley-edu/claude-pr-review"
 
 echo "== $repo"
 git -C "$root" fetch -q origin main
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+# The deny list as merged on main (empty if main doesn't have the file yet).
+git -C "$root" show origin/main:denied-repos.txt >"$tmp/denied-repos.txt" 2>/dev/null || : >"$tmp/denied-repos.txt"
+python3 "$here/trust.py" denied --denied "$tmp/denied-repos.txt" "$repo"
 if git -C "$root" show origin/main:allowed-repos.txt | grep -qE "^${repo}[[:space:]]"; then
   echo "error: $repo is already in allowed-repos.txt on main" >&2
   exit 1
@@ -81,8 +87,6 @@ git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null || { echo "error: $sha is
 # 1. The allowlist change, on a branch from origin/main.
 branch="add-repo/$name"
 entry=$'\n'"# $(date +%F): $note"$'\n'"$repo $subject"
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
 git -C "$root" show origin/main:allowed-repos.txt >"$tmp/allowed-repos.txt"
 printf '%s\n' "$entry" >>"$tmp/allowed-repos.txt"
 
@@ -94,13 +98,13 @@ sed -e "s|@<SHA> # vX.Y.Z|@$sha # claude-pr-review main, $(date +%F)|" \
 grep -q "@$sha" "$caller" || { echo "error: couldn't pin the caller workflow" >&2; exit 1; }
 
 if $dry_run; then
-  python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt"
+  python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt" --denied "$tmp/denied-repos.txt"
   echo "Dry run. Would add to allowed-repos.txt:"; printf '%s\n' "$entry" | sed 's/^/  /'
   echo "Would open a pull request in $repo adding .github/workflows/claude-review.yml:"; sed 's/^/  /' "$caller"
   exit 0
 fi
 
-python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt"
+python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt" --denied "$tmp/denied-repos.txt"
 start_branch="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
 git -C "$root" switch -q -c "$branch" origin/main
 cp "$tmp/allowed-repos.txt" "$list"

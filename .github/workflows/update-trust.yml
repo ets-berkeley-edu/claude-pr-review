@@ -11,7 +11,7 @@ name: Update review role trust
 on:
   push:
     branches: [main]
-    paths: [allowed-repos.txt]
+    paths: [allowed-repos.txt, denied-repos.txt]
   workflow_dispatch:
 
 permissions: {}
