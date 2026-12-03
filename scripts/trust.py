@@ -10,6 +10,9 @@ Standard library only. Subcommands:
                            each subject is what GitHub issues; repos this token can't read are reported, not failed.
   resolve OWNER/REPO       Print the repo's OIDC subject prefix, from GitHub (gh CLI).
   denied OWNER/REPO        Exit 1, with the reason, if the repo is in denied-repos.txt; otherwise exit 0.
+  remove OWNER/REPO --file F
+                           Rewrite allowed-repos.txt (or F) without the repo's line and the comment block right
+                           above it. Exit 1 if the repo isn't listed.
   render                   Print the comma-separated GitHubSubjects value.
   params STACK_JSON        From `aws cloudformation describe-stacks` output, print the --parameters JSON for a change
                            set: GitHubSubjects from allowed-repos.txt, every other parameter UsePreviousValue.
@@ -210,6 +213,33 @@ def cmd_denied(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_remove(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    entries, errors = parse(path)
+    if errors:
+        return fail(errors)
+    match = [e for e in entries if e.repo.lower() == args.repo.lower()]
+    if not match:
+        return fail([f"{args.repo} isn't in {path.name}"])
+    end = match[0].line_no  # 1-based line of the entry
+    start = end
+    while start > 1 and lines[start - 2].strip().startswith("#"):
+        start -= 1
+    # Don't take the file's header: only a comment block separated from the previous entry or header by a blank line
+    # counts as the entry's own, and only if the line before that block is blank (or it's the first block).
+    if start > 1 and lines[start - 2].strip() != "":
+        start = end
+    del lines[start - 1:end]
+    # Collapse the blank lines left behind.
+    while start - 1 < len(lines) and start >= 2 and lines[start - 2].strip() == "" and lines[start - 1].strip() == "":
+        del lines[start - 1]
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return 0
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     path = Path(args.file)
     denied, errors = parse_denied(Path(args.denied))
@@ -311,6 +341,10 @@ def main() -> int:
     p.add_argument("repo")
     p.add_argument("--denied", default=str(DENYLIST))
     p.set_defaults(func=cmd_denied)
+    p = sub.add_parser("remove")
+    p.add_argument("repo")
+    p.add_argument("--file", default=str(ALLOWLIST))
+    p.set_defaults(func=cmd_remove)
     p = sub.add_parser("resolve")
     p.add_argument("repo")
     p.set_defaults(func=cmd_resolve)

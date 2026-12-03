@@ -103,12 +103,40 @@ pull request is labeled so the reviewer checks that. The script:
 
 Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
 
-To remove a repo, delete its line from `allowed-repos.txt` in a pull request; the merge removes it from the role.
+## Removing a repo
+
+```bash
+scripts/remove-repo --dry-run ets-berkeley-edu/REPO
+```
+
+```bash
+scripts/remove-repo ets-berkeley-edu/REPO
+```
+
+The script:
+
+1. Opens a pull request in the repo deleting `.github/workflows/claude-review.yml`. **Merge it first**: if the repo
+   came off the AWS role while the workflow was still there, its pull requests would get a failing review check.
+   An archived or deleted repo gets no pull request.
+2. Opens a pull request here removing the repo, and the comment above it, from `allowed-repos.txt`. Once it's
+   reviewed and merged, **Update review role trust** takes the repo off the role.
+3. Removes the repo from both org secrets' selected repositories if your token has `admin:org`; otherwise it tells
+   you what an org owner has to do.
+
+Add `--deny "reason; decided by NAME"` to also put the repo in [denied-repos.txt](denied-repos.txt) in the same
+pull request, so it can't be added again. `--deny` also works for a repo that was never allowed.
+
+The allowlist can't be emptied: the stack needs at least one repo, so the script refuses to remove the last one.
+Removing every repo means deleting the stack, which is an Ops job.
+
+## Denying a repo
 
 To deny a repo, public or private, add it to [denied-repos.txt](denied-repos.txt) with a comment saying why and who
-decided. `add-repo`, the **Check allowlist** pull request check and **Update review role trust** all refuse a denied
-repo, including one added to `allowed-repos.txt` by hand. If it's already allowed, remove it from
-`allowed-repos.txt` in the same pull request.
+decided (or use `scripts/remove-repo --deny`). `add-repo`, the **Check allowlist** pull request check and **Update
+review role trust** all refuse a denied repo, including one added to `allowed-repos.txt` by hand. If it's already
+allowed, remove it from `allowed-repos.txt` in the same pull request.
+
+## Limits and alternatives
 
 **Size limit.** IAM allows a 2,048-character trust policy by default, about 22 repos. `scripts/trust.py check`
 fails before that; then ask Ops to raise the account's "Role trust policy length" quota to 4,096 (about 48 repos)
