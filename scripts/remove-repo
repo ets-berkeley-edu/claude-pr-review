@@ -101,7 +101,7 @@ if $dry_run; then
     diff <(git -C "$root" show origin/main:denied-repos.txt 2>/dev/null || true) "$tmp/denied-repos.txt" \
       | sed 's/^/    denied-repos.txt: /' || true
   fi
-  [[ -n "$repo_id" ]] && echo "  remove $repo from the org secrets: ${secrets[*]}"
+  if [[ -n "$repo_id" ]] && { $listed || $has_caller; }; then echo "  remove $repo from the org secrets: ${secrets[*]}"; fi
   exit 0
 fi
 
@@ -150,9 +150,10 @@ if $listed || [[ -n "$deny_reason" ]]; then
   echo "Allowlist pull request: $allow_pr"
 fi
 
-# 3. Org secrets: remove the repo from each secret's selected repositories (needs admin:org).
+# 3. Org secrets: remove the repo from each secret's selected repositories (needs admin:org). Skipped for a repo
+#    that was never set up (deny only).
 missing=()
-if [[ -n "$repo_id" ]]; then
+if [[ -n "$repo_id" ]] && { $listed || $has_caller; }; then
   for s in "${secrets[@]}"; do
     if ! gh api -X DELETE "orgs/ets-berkeley-edu/actions/secrets/$s/repositories/$repo_id" >/dev/null 2>&1; then
       missing+=("$s")
