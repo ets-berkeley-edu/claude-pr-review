@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Add a repo to the Claude PR reviews. Run from a clone of ets-berkeley-edu/claude-pr-review:
 #
-#   scripts/add-repo [--dry-run] [--sha SHA] OWNER/REPO "data classification note"
+#   scripts/add-repo [--dry-run] [--private] [--sha SHA] OWNER/REPO "data classification note"
+#
+# Public repos are fine to review: everything in them, pull requests included, is already public. A private
+# repo may hold data that must not leave GitHub, so it needs --private, and the note must say who cleared it
+# for Bedrock (e.g. "Code only; cleared by <system owner>, 2026-12-10").
 #
 # It:
-#   1. Looks up the repo's OIDC subject on GitHub and checks it against allowed-repos.txt's rules.
+#   1. Looks up the repo's OIDC subject and visibility on GitHub and checks it against allowed-repos.txt's rules.
 #   2. Opens a pull request here adding the repo to allowed-repos.txt. Merging it updates the AWS role (workflow
 #      update-trust); nobody needs to touch AWS.
 #   3. Opens a pull request in the repo adding .github/workflows/claude-review.yml, pinned to SHA (default: this
@@ -16,13 +20,15 @@
 # Needs: gh (signed in), git, python3.
 set -euo pipefail
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 dry_run=false
+private_ok=false
 sha=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) dry_run=true; shift ;;
+    --private) private_ok=true; shift ;;
     --sha) sha="${2:?--sha needs a value}"; shift 2 ;;
     -h|--help) usage ;;
     -*) echo "unknown option: $1" >&2; usage ;;
@@ -58,6 +64,15 @@ visibility="$(gh api "repos/$repo" --jq .visibility)"
 repo_id="$(gh api "repos/$repo" --jq .id)"
 default_branch="$(gh api "repos/$repo" --jq .default_branch)"
 echo "Visibility: $visibility, default branch: $default_branch"
+if [[ "$visibility" != "public" ]]; then
+  if ! $private_ok; then
+    echo "error: $repo is $visibility. Private repos may hold data that must not go to Bedrock. Once its" >&2
+    echo "  data classification is cleared, run again with --private and a note that says who cleared it." >&2
+    exit 1
+  fi
+  echo "Private repo: the allowlist pull request will be labeled so its reviewer checks the clearance."
+fi
+kind="$([[ "$visibility" == "public" ]] && echo "" || echo "[$visibility repo] ")"
 
 sha="${sha:-$(git -C "$root" rev-parse origin/main)}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "error: --sha must be a full 40-character commit SHA" >&2; exit 2; }
@@ -93,8 +108,8 @@ git -C "$root" add allowed-repos.txt
 git -C "$root" commit -q -m "Add $repo to the Claude PR review allowlist" -m "$note"
 git -C "$root" push -q -u origin "$branch"
 allow_pr="$(gh pr create -R "$self" --head "$branch" --base main \
-  --title "Add $repo to the Claude PR review allowlist" \
-  --body "Adds \`$repo\` ($visibility) to \`allowed-repos.txt\`. Merging runs **Update review role trust**, which lets the repo's pull_request runs assume the review role.
+  --title "${kind}Add $repo to the Claude PR review allowlist" \
+  --body "Adds \`$repo\` ($visibility) to \`allowed-repos.txt\`.$([[ -n "$kind" ]] && printf '\n\n**This repo is %s.** Before approving, check that the note below says who cleared it for sending code to Bedrock.' "$visibility") Merging runs **Update review role trust**, which lets the repo's pull_request runs assume the review role.
 
 Data classification: $note
 

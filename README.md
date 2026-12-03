@@ -85,10 +85,13 @@ scripts/add-repo ets-berkeley-edu/REPO "Code only, no student data"
 ```
 
 The second argument is the data classification note: PR diffs go to Bedrock in our AWS account, so say why this
-repo may send them. The script:
+repo may send them. Public repos are fine: everything in them, pull requests included, is already public. A
+private repo may hold data that must not leave GitHub: the script refuses it unless you pass `--private`, and the
+note must say who cleared it (for example "Code only; cleared by the system owner, 2026-12-10"). Its allowlist
+pull request is labeled so the reviewer checks that. The script:
 
-1. Looks up the repo's OIDC subject on GitHub and checks it (`scripts/trust.py check`: right org, no wildcards
-   or duplicates, not BOAC, Damien or Diablo, and the trust policy still fits IAM's size limit).
+1. Looks up the repo's OIDC subject and visibility on GitHub and checks it (`scripts/trust.py check`: right org,
+   no wildcards or duplicates, and the trust policy still fits IAM's size limit).
 2. Opens a pull request here adding the repo to [allowed-repos.txt](allowed-repos.txt). Once it's reviewed and
    merged, **Update review role trust** updates the role. Nobody touches AWS.
 3. Opens a pull request in the repo adding `.github/workflows/claude-review.yml`, pinned to this repo's `main`
@@ -108,7 +111,7 @@ and run the check with `--max-policy-chars 4096` (in both workflows).
 credentials after the list is merged. `--dry-run` creates and checks the change set without executing it.
 
 A wildcard subject such as `repo:ets-berkeley-edu@283538/*` would avoid the list, but it would let any org repo,
-including ones with student data, send code to Bedrock by adding a workflow. `scripts/trust.py` refuses wildcards.
+including private ones nobody has cleared, send code to Bedrock by adding a workflow. `scripts/trust.py` refuses wildcards.
 
 Public and private repos both work. This repo must stay public so private repos can call its workflow (a
 private callee would need its Actions access setting opened to the org). Private repos use Actions minutes from
@@ -134,8 +137,9 @@ the org's plan; public repos don't.
 ## Data handling
 
 PR diffs and the files Claude reads are sent to Bedrock in our AWS account. AWS doesn't use Bedrock inputs to
-train models or share them with Anthropic. Before enabling repos that handle student data (BOAC, Damien,
-Diablo), confirm this fits the data classification for that system; the review prompt also flags personal data
+train models or share them with Anthropic. Public repos need no clearance: their contents and pull requests are
+already public. Before enabling a private repo, confirm with the system's owner that sending its code to Bedrock
+fits its data classification (`scripts/add-repo --private`); the review prompt also flags personal data
 showing up in diffs.
 
 ## Cost controls

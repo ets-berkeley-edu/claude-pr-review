@@ -1,5 +1,5 @@
-# Check allowed-repos.txt on every pull request that changes it: format, org, no wildcards or duplicates, no
-# repos with student data, and the trust policy size. Needs no secrets and no AWS access.
+# Check allowed-repos.txt on every pull request that changes it: format, org, no wildcards or duplicates, and the
+# trust policy size. Needs no secrets and no AWS access.
 name: Check allowlist
 
 on:

@@ -3,7 +3,7 @@
 
 Standard library only. Subcommands:
 
-  check [--online] [--file F]  Validate allowed-repos.txt (or F): format, org, no wildcards, no duplicates, no denied repos,
+  check [--online] [--file F]  Validate allowed-repos.txt (or F): format, org, no wildcards, no duplicates,
                            and the size of the trust policy it produces. --online also asks GitHub (gh CLI) that
                            each subject is what GitHub issues; repos this token can't read are reported, not failed.
   resolve OWNER/REPO       Print the repo's OIDC subject prefix, from GitHub (gh CLI).
@@ -32,11 +32,6 @@ from pathlib import Path
 ORG = os.environ.get("ALLOWLIST_ORG", "ets-berkeley-edu")
 ORG_ID = os.environ.get("ALLOWLIST_ORG_ID", "283538")
 ALLOWLIST = Path(__file__).resolve().parent.parent / "allowed-repos.txt"
-
-# Repos that handle student data. Remove one only by a reviewed pull request, after its data classification is
-# confirmed for sending code to Bedrock. Matches the name and names that start with it plus - _ or .
-DENIED = ("boac", "damien", "diablo")
-DENIED_RE = re.compile(r"^(%s)([-_.].*)?$" % "|".join(DENIED), re.IGNORECASE)
 
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 # repo:ORG/NAME (default subject) or repo:ORG@ORG_ID/NAME@REPO_ID (immutable subject).
@@ -99,11 +94,6 @@ def validate(entries: list[Entry], path: Path = ALLOWLIST) -> list[str]:
         if owner != ORG or not NAME_RE.match(name):
             errors.append(f"{where}: repo must be {ORG}/<name>, got {e.repo!r}")
             continue
-        if DENIED_RE.match(name):
-            errors.append(
-                f"{where}: {e.repo} handles student data; it can't be added until its data classification is "
-                "confirmed for Bedrock (then remove it from DENIED in scripts/trust.py in a reviewed pull request)"
-            )
         if any(c in e.subject for c in "*?,"):
             errors.append(f"{where}: subject must not contain wildcards or commas: {e.subject!r}")
             continue

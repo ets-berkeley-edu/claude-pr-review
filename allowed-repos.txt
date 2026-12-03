@@ -5,8 +5,8 @@
 # data classification check: PR diffs go to Bedrock in our AWS account.
 #
 # Add repos with scripts/add-repo, which fills this in and opens the pull request. Merging the pull request to main
-# updates the role (workflow update-trust). Never add BOAC, Damien or Diablo until their data classification is
-# confirmed; scripts/trust.py refuses them.
+# updates the role (workflow update-trust). Public repos are fine: everything in them is already public. A private
+# repo needs its data classification cleared first, and its note says who cleared it (scripts/add-repo --private).
 
 # 2026-11-30: pilot (Serena). Code only, no student data.
 ets-berkeley-edu/cspace-media-server repo:ets-berkeley-edu@283538/cspace-media-server@1410958489
