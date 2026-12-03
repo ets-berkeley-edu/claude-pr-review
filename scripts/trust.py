@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Manage the list of repos the github-claude-pr-review role trusts (allowed-repos.txt).
+
+Standard library only. Subcommands:
+
+  check [--online] [--file F]  Validate allowed-repos.txt (or F): format, org, no wildcards, no duplicates, no denied repos,
+                           and the size of the trust policy it produces. --online also asks GitHub (gh CLI) that
+                           each subject is what GitHub issues; repos this token can't read are reported, not failed.
+  resolve OWNER/REPO       Print the repo's OIDC subject prefix, from GitHub (gh CLI).
+  render                   Print the comma-separated GitHubSubjects value.
+  params STACK_JSON        From `aws cloudformation describe-stacks` output, print the --parameters JSON for a change
+                           set: GitHubSubjects from allowed-repos.txt, every other parameter UsePreviousValue.
+  current STACK_JSON       Print the stack's current GitHubSubjects value.
+  verify-change-set JSON   From `aws cloudformation describe-change-set` output, fail unless the only change is a
+                           Modify of ReviewRole with no replacement.
+
+Exit status: 0 on success, 1 on a validation failure, 2 on a usage error.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ORG = "ets-berkeley-edu"
+ORG_ID = "283538"
+ALLOWLIST = Path(__file__).resolve().parent.parent / "allowed-repos.txt"
+
+# Repos that handle student data. Remove one only by a reviewed pull request, after its data classification is
+# confirmed for sending code to Bedrock. Matches the name and names that start with it plus - _ or .
+DENIED = ("boac", "damien", "diablo")
+DENIED_RE = re.compile(r"^(%s)([-_.].*)?$" % "|".join(DENIED), re.IGNORECASE)
+
+NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+# repo:ORG/NAME (default subject) or repo:ORG@ORG_ID/NAME@REPO_ID (immutable subject).
+SUBJECT_RE = re.compile(
+    r"^repo:(?P<owner>[A-Za-z0-9-]+)(?:@(?P<owner_id>\d+))?/(?P<name>[A-Za-z0-9._-]+)(?:@(?P<repo_id>\d+))?$"
+)
+
+# IAM's default limit for a role trust policy is 2,048 characters (Ops can ask AWS to raise it to 4,096). IAM
+# doesn't count whitespace. The skeleton is the template's trust policy without the subject list; the account
+# number is a 12-digit stand-in.
+TRUST_POLICY_LIMIT = 2048
+TRUST_SKELETON = (
+    '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":'
+    '"arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"},'
+    '"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":'
+    '{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},"StringLike":'
+    '{"token.actions.githubusercontent.com:sub":[%s]}}}]}'
+)
+
+
+class Entry:
+    def __init__(self, line_no: int, repo: str, subject: str):
+        self.line_no = line_no
+        self.repo = repo
+        self.subject = subject
+
+    @property
+    def name(self) -> str:
+        return self.repo.split("/", 1)[1]
+
+
+def fail(errors: list[str]) -> int:
+    for e in errors:
+        print(f"error: {e}", file=sys.stderr)
+    return 1
+
+
+def parse(path: Path) -> tuple[list[Entry], list[str]]:
+    entries: list[Entry] = []
+    errors: list[str] = []
+    for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            errors.append(f"{path.name}:{n}: expected '<owner>/<name> <subject>', got {len(parts)} fields")
+            continue
+        entries.append(Entry(n, parts[0], parts[1]))
+    return entries, errors
+
+
+def validate(entries: list[Entry], path: Path = ALLOWLIST) -> list[str]:
+    errors: list[str] = []
+    seen_repos: dict[str, int] = {}
+    seen_subjects: dict[str, int] = {}
+    for e in entries:
+        where = f"{path.name}:{e.line_no}"
+        owner, _, name = e.repo.partition("/")
+        if owner != ORG or not NAME_RE.match(name):
+            errors.append(f"{where}: repo must be {ORG}/<name>, got {e.repo!r}")
+            continue
+        if DENIED_RE.match(name):
+            errors.append(
+                f"{where}: {e.repo} handles student data; it can't be added until its data classification is "
+                "confirmed for Bedrock (then remove it from DENIED in scripts/trust.py in a reviewed pull request)"
+            )
+        if any(c in e.subject for c in "*?,"):
+            errors.append(f"{where}: subject must not contain wildcards or commas: {e.subject!r}")
+            continue
+        m = SUBJECT_RE.match(e.subject)
+        if not m:
+            errors.append(f"{where}: subject {e.subject!r} isn't repo:{ORG}/<name> or repo:{ORG}@{ORG_ID}/<name>@<id>")
+            continue
+        if m["owner"] != ORG or (m["owner_id"] and m["owner_id"] != ORG_ID):
+            errors.append(f"{where}: subject {e.subject!r} isn't for the {ORG} org")
+        if m["name"].lower() != name.lower():
+            errors.append(f"{where}: subject is for {m['name']!r}, but the line is for {name!r}")
+        if bool(m["owner_id"]) != bool(m["repo_id"]):
+            errors.append(f"{where}: subject {e.subject!r} mixes the default and immutable forms")
+        key = e.repo.lower()
+        if key in seen_repos:
+            errors.append(f"{where}: {e.repo} is already on line {seen_repos[key]}")
+        seen_repos[key] = e.line_no
+        if e.subject in seen_subjects:
+            errors.append(f"{where}: subject already on line {seen_subjects[e.subject]}")
+        seen_subjects[e.subject] = e.line_no
+    if not entries:
+        errors.append(f"{path.name} lists no repos; the stack needs at least one")
+    return errors
+
+
+def trust_policy_size(entries: list[Entry]) -> int:
+    subs = ",".join(json.dumps(f"{e.subject}:pull_request") for e in entries)
+    return len(TRUST_SKELETON % subs)
+
+
+def gh_json(args: list[str]) -> dict | None:
+    """Run gh api and return the JSON, or None if this token can't read it."""
+    try:
+        out = subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        raise SystemExit("error: the gh CLI isn't installed")
+    except subprocess.CalledProcessError:
+        return None
+    return json.loads(out)
+
+
+def resolve(repo: str) -> str | None:
+    owner, _, name = repo.partition("/")
+    data = gh_json([f"repos/{owner}/{name}/actions/oidc/customization/sub"])
+    if data is None:
+        return None
+    prefix = data.get("sub_claim_prefix")
+    if prefix:
+        return prefix
+    if data.get("use_default", True):
+        return f"repo:{owner}/{name}"
+    # A custom subject template (include_claim_keys) without a prefix: this tool doesn't handle those.
+    raise SystemExit(f"error: {repo} uses a custom OIDC subject template; add it by hand after checking its subject")
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    subject = resolve(args.repo)
+    if subject is None:
+        return fail([f"can't read {args.repo}'s OIDC settings with this token"])
+    print(subject)
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    entries, errors = parse(path)
+    errors += validate(entries, path)
+    size = trust_policy_size(entries)
+    if size > args.max_policy_chars:
+        errors.append(
+            f"the trust policy would be about {size} characters, over the {args.max_policy_chars} limit. Ask Ops to "
+            "raise the IAM quota 'Role trust policy length' (to 4,096), then run with --max-policy-chars 4096"
+        )
+    if errors:
+        return fail(errors)
+    if args.online:
+        problems: list[str] = []
+        for e in entries:
+            actual = resolve(e.repo)
+            if actual is None:
+                print(f"notice: can't read {e.repo}'s OIDC settings with this token; subject not checked")
+            elif actual != e.subject:
+                problems.append(f"{e.repo}: GitHub issues {actual!r}, the list has {e.subject!r}")
+        if problems:
+            return fail(problems)
+    print(f"ok: {len(entries)} repos, trust policy about {size} of {args.max_policy_chars} characters")
+    return 0
+
+
+def load_entries_or_exit() -> list[Entry]:
+    entries, errors = parse(ALLOWLIST)
+    errors += validate(entries)
+    if errors:
+        raise SystemExit(fail(errors))
+    return entries
+
+
+def stack_params(path: str) -> list[dict]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    stacks = data.get("Stacks") or []
+    if len(stacks) != 1:
+        raise SystemExit("error: expected exactly one stack in the describe-stacks output")
+    return stacks[0].get("Parameters") or []
+
+
+def cmd_render(_: argparse.Namespace) -> int:
+    print(",".join(e.subject for e in load_entries_or_exit()))
+    return 0
+
+
+def cmd_current(args: argparse.Namespace) -> int:
+    for p in stack_params(args.stack_json):
+        if p["ParameterKey"] == "GitHubSubjects":
+            print(p.get("ParameterValue", ""))
+            return 0
+    raise SystemExit("error: the stack has no GitHubSubjects parameter")
+
+
+def cmd_params(args: argparse.Namespace) -> int:
+    desired = ",".join(e.subject for e in load_entries_or_exit())
+    out = []
+    keys = [p["ParameterKey"] for p in stack_params(args.stack_json)]
+    if "GitHubSubjects" not in keys:
+        raise SystemExit("error: the stack has no GitHubSubjects parameter")
+    for key in keys:
+        if key == "GitHubSubjects":
+            out.append({"ParameterKey": key, "ParameterValue": desired})
+        else:
+            out.append({"ParameterKey": key, "UsePreviousValue": True})
+    print(json.dumps(out))
+    return 0
+
+
+def cmd_verify_change_set(args: argparse.Namespace) -> int:
+    data = json.loads(Path(args.change_set_json).read_text(encoding="utf-8"))
+    changes = [c.get("ResourceChange", {}) for c in data.get("Changes") or []]
+    summary = [(c.get("Action"), c.get("LogicalResourceId"), c.get("Replacement")) for c in changes]
+    for s in summary:
+        print("change: %s %s (replacement: %s)" % s)
+    if summary != [("Modify", "ReviewRole", "False")]:
+        return fail(["the change set must be exactly one Modify of ReviewRole with no replacement; not executing"])
+    scopes = changes[0].get("Scope") or []
+    if scopes != ["Properties"]:
+        return fail([f"ReviewRole change scope is {scopes}, expected only Properties; not executing"])
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("check")
+    p.add_argument("--online", action="store_true")
+    p.add_argument("--max-policy-chars", type=int, default=TRUST_POLICY_LIMIT)
+    p.add_argument("--file", default=str(ALLOWLIST))
+    p.set_defaults(func=cmd_check)
+    p = sub.add_parser("resolve")
+    p.add_argument("repo")
+    p.set_defaults(func=cmd_resolve)
+    sub.add_parser("render").set_defaults(func=cmd_render)
+    p = sub.add_parser("params")
+    p.add_argument("stack_json")
+    p.set_defaults(func=cmd_params)
+    p = sub.add_parser("current")
+    p.add_argument("stack_json")
+    p.set_defaults(func=cmd_current)
+    p = sub.add_parser("verify-change-set")
+    p.add_argument("change_set_json")
+    p.set_defaults(func=cmd_verify_change_set)
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

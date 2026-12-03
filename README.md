@@ -8,6 +8,9 @@ Amazon Bedrock; GitHub authenticates to AWS with OIDC, so no AWS keys or Anthrop
 | IAM role (Bedrock invoke only, OIDC-trusted) | [aws/claude-pr-review-role.yaml](aws/claude-pr-review-role.yaml) | CloudFormation stack, once per AWS account |
 | Reusable review workflow (prompt, model, tools) | [.github/workflows/claude-review.yml](.github/workflows/claude-review.yml) | This repo, `ets-berkeley-edu/claude-pr-review` |
 | Caller workflow, ~20 lines | [examples/caller-claude-review.yml](examples/caller-claude-review.yml) | Each repo that opts in |
+| The repos the role trusts | [allowed-repos.txt](allowed-repos.txt) | This repo; a merge to main updates the role |
+| Deployer role (changes only the review role's trust list) | [aws/claude-pr-review-deployer.yaml](aws/claude-pr-review-deployer.yaml) | CloudFormation stack, once per AWS account |
+| Allowlist workflows and tools | [update-trust.yml](.github/workflows/update-trust.yml), [check-allowlist.yml](.github/workflows/check-allowlist.yml), [scripts/](scripts/) | This repo |
 
 The AWS piece is standalone CloudFormation rather than Terraform because repos differ: Serena and BMU use
 Terraform, others use none, and one shared role shouldn't belong to any single repo's state.
@@ -50,16 +53,62 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
 4. **Publish this repo** as `ets-berkeley-edu/claude-pr-review` (public, so other org repos can call the workflow).
    Tag a release and pin callers to its commit SHA.
 
+5. **The allowlist deployer**, so adding repos never needs AWS access again. Ops deploys the deployer role once:
+
+   ```bash
+   aws cloudformation deploy --stack-name claude-pr-review-deployer --template-file aws/claude-pr-review-deployer.yaml --capabilities CAPABILITY_NAMED_IAM --tags Project=claude-pr-review
+   ```
+
+   Its default `GitHubDeploySubject` is this repo's subject plus `:environment:aws-trust`. The role can only run
+   change sets on the `claude-pr-review` stack, and its only IAM write is the review role's trust policy.
+
+   Then, in this repo (an admin):
+
+   - **Branch protection on `main`:** require a pull request with one approval, so every change to
+     `allowed-repos.txt` is reviewed. Optionally require the **Check allowlist** check.
+   - **Environment `aws-trust`:** Settings > Environments > New environment. Under Deployment branches and tags,
+     choose Selected branches and tags and add `main`. Add the environment secret `AWS_TRUST_DEPLOYER_ROLE_ARN`
+     with the stack's `DeployerRoleArn` output.
+   - Run **Update review role trust** once by hand (Actions tab). With the list matching the stack, it should say
+     there's nothing to do.
+
 ## Adding a repo
 
-1. Add the repo's OIDC subject (`gh api repos/OWNER/REPO/actions/oidc/customization/sub`) to `GitHubSubjects`
-   and redeploy the stack (the role trusts only listed repos).
-2. Add the repo to both org secrets' selected repositories.
-3. Copy `examples/caller-claude-review.yml` to the repo's `.github/workflows/claude-review.yml`, fill in the SHA.
-4. Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
+From a clone of this repo, with `gh` signed in:
 
-Once most repos are in, `repo:ets-berkeley-edu@283538/*` covers every repo with immutable subjects; add
-`repo:ets-berkeley-edu/*` only if some repos still use the default subject.
+```bash
+scripts/add-repo --dry-run ets-berkeley-edu/REPO "Code only, no student data"
+```
+
+```bash
+scripts/add-repo ets-berkeley-edu/REPO "Code only, no student data"
+```
+
+The second argument is the data classification note: PR diffs go to Bedrock in our AWS account, so say why this
+repo may send them. The script:
+
+1. Looks up the repo's OIDC subject on GitHub and checks it (`scripts/trust.py check`: right org, no wildcards
+   or duplicates, not BOAC, Damien or Diablo, and the trust policy still fits IAM's size limit).
+2. Opens a pull request here adding the repo to [allowed-repos.txt](allowed-repos.txt). Once it's reviewed and
+   merged, **Update review role trust** updates the role. Nobody touches AWS.
+3. Opens a pull request in the repo adding `.github/workflows/claude-review.yml`, pinned to this repo's `main`
+   (`--sha` to pin another commit). Merge it after step 2's run has passed.
+4. Adds the repo to both org secrets' selected repositories, if your token has `admin:org`; otherwise it tells you
+   what an org owner has to do.
+
+Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
+
+To remove a repo, delete its line from `allowed-repos.txt` in a pull request; the merge removes it from the role.
+
+**Size limit.** IAM allows a 2,048-character trust policy by default, about 22 repos. `scripts/trust.py check`
+fails before that; then ask Ops to raise the account's "Role trust policy length" quota to 4,096 (about 48 repos)
+and run the check with `--max-policy-chars 4096` (in both workflows).
+
+**By hand** (if the deployer isn't set up): Ops runs `AWS_REGION=us-west-2 scripts/update-trust.sh` with their own
+credentials after the list is merged. `--dry-run` creates and checks the change set without executing it.
+
+A wildcard subject such as `repo:ets-berkeley-edu@283538/*` would avoid the list, but it would let any org repo,
+including ones with student data, send code to Bedrock by adding a workflow. `scripts/trust.py` refuses wildcards.
 
 Public and private repos both work. This repo must stay public so private repos can call its workflow (a
 private callee would need its Actions access setting opened to the org). Private repos use Actions minutes from

@@ -1,0 +1,29 @@
+# Check allowed-repos.txt on every pull request that changes it: format, org, no wildcards or duplicates, no
+# repos with student data, and the trust policy size. Needs no secrets and no AWS access.
+name: Check allowlist
+
+on:
+  pull_request:
+    paths:
+      - allowed-repos.txt
+      - scripts/**
+      - .github/workflows/update-trust.yml
+      - .github/workflows/check-allowlist.yml
+      - aws/**
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check allowed-repos.txt
+        run: python3 scripts/trust.py check

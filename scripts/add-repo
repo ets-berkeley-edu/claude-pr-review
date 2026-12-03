@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Add a repo to the Claude PR reviews. Run from a clone of ets-berkeley-edu/claude-pr-review:
+#
+#   scripts/add-repo [--dry-run] [--sha SHA] OWNER/REPO "data classification note"
+#
+# It:
+#   1. Looks up the repo's OIDC subject on GitHub and checks it against allowed-repos.txt's rules.
+#   2. Opens a pull request here adding the repo to allowed-repos.txt. Merging it updates the AWS role (workflow
+#      update-trust); nobody needs to touch AWS.
+#   3. Opens a pull request in the repo adding .github/workflows/claude-review.yml, pinned to SHA (default: this
+#      repo's main). Merge it after step 2's pull request is merged and its update-trust run has passed.
+#   4. Tries to add the repo to the org secrets' selected repositories. This needs a token with admin:org; if it
+#      can't, it prints what an org owner has to do.
+#
+# --dry-run does steps 1 and the checks, and shows what it would change, without pushing or opening anything.
+# Needs: gh (signed in), git, python3.
+set -euo pipefail
+
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+dry_run=false
+sha=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) dry_run=true; shift ;;
+    --sha) sha="${2:?--sha needs a value}"; shift 2 ;;
+    -h|--help) usage ;;
+    -*) echo "unknown option: $1" >&2; usage ;;
+    *) break ;;
+  esac
+done
+[[ $# -eq 2 ]] || usage
+repo="$1"
+note="$2"
+[[ "$repo" =~ ^ets-berkeley-edu/[A-Za-z0-9._-]+$ ]] || { echo "error: expected ets-berkeley-edu/<name>" >&2; exit 2; }
+[[ -n "${note// /}" && "$note" != *$'\n'* ]] || { echo "error: give a one-line data classification note" >&2; exit 2; }
+name="${repo#*/}"
+
+root="$(git rev-parse --show-toplevel)"
+here="$root/scripts"
+list="$root/allowed-repos.txt"
+secrets=(CLAUDE_REVIEW_AWS_ROLE_ARN CLAUDE_REVIEW_SECURITY_TOPIC_ARN)
+self="ets-berkeley-edu/claude-pr-review"
+
+[[ "$(git -C "$root" remote get-url origin)" == *"$self"* ]] || { echo "error: run this in a clone of $self" >&2; exit 2; }
+[[ -z "$(git -C "$root" status --porcelain)" ]] || { echo "error: commit or stash your changes first" >&2; exit 2; }
+
+echo "== $repo"
+git -C "$root" fetch -q origin main
+if git -C "$root" show origin/main:allowed-repos.txt | grep -qE "^${repo}[[:space:]]"; then
+  echo "error: $repo is already in allowed-repos.txt on main" >&2
+  exit 1
+fi
+
+subject="$(python3 "$here/trust.py" resolve "$repo")"
+echo "OIDC subject: $subject"
+visibility="$(gh api "repos/$repo" --jq .visibility)"
+repo_id="$(gh api "repos/$repo" --jq .id)"
+default_branch="$(gh api "repos/$repo" --jq .default_branch)"
+echo "Visibility: $visibility, default branch: $default_branch"
+
+sha="${sha:-$(git -C "$root" rev-parse origin/main)}"
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "error: --sha must be a full 40-character commit SHA" >&2; exit 2; }
+git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null || { echo "error: $sha isn't a commit in this clone" >&2; exit 2; }
+
+# 1. The allowlist change, on a branch from origin/main.
+branch="add-repo/$name"
+entry=$'\n'"# $(date +%F): $note"$'\n'"$repo $subject"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+git -C "$root" show origin/main:allowed-repos.txt >"$tmp/allowed-repos.txt"
+printf '%s\n' "$entry" >>"$tmp/allowed-repos.txt"
+
+# The caller workflow, from the example, pinned to SHA.
+caller="$tmp/claude-review.yml"
+sed -e "s|@<SHA> # vX.Y.Z|@$sha # claude-pr-review main, $(date +%F)|" \
+  -e '1,2{/^# Copy to /d;/^# Pin the reusable/d;}' \
+  <(git -C "$root" show "$sha:examples/caller-claude-review.yml") >"$caller"
+grep -q "@$sha" "$caller" || { echo "error: couldn't pin the caller workflow" >&2; exit 1; }
+
+if $dry_run; then
+  python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt"
+  echo "Dry run. Would add to allowed-repos.txt:"; printf '%s\n' "$entry" | sed 's/^/  /'
+  echo "Would open a pull request in $repo adding .github/workflows/claude-review.yml:"; sed 's/^/  /' "$caller"
+  exit 0
+fi
+
+python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt"
+start_branch="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
+git -C "$root" switch -q -c "$branch" origin/main
+cp "$tmp/allowed-repos.txt" "$list"
+git -C "$root" add allowed-repos.txt
+git -C "$root" commit -q -m "Add $repo to the Claude PR review allowlist" -m "$note"
+git -C "$root" push -q -u origin "$branch"
+allow_pr="$(gh pr create -R "$self" --head "$branch" --base main \
+  --title "Add $repo to the Claude PR review allowlist" \
+  --body "Adds \`$repo\` ($visibility) to \`allowed-repos.txt\`. Merging runs **Update review role trust**, which lets the repo's pull_request runs assume the review role.
+
+Data classification: $note
+
+Merge the caller pull request in \`$repo\` only after this one's update-trust run has passed.")"
+git -C "$root" switch -q "$start_branch"
+echo "Allowlist pull request: $allow_pr"
+
+# 2. The caller workflow pull request in the repo, through the API (no clone needed).
+caller_pr=""
+if gh api "repos/$repo/contents/.github/workflows/claude-review.yml?ref=$default_branch" >/dev/null 2>&1; then
+  echo "$repo already has .github/workflows/claude-review.yml; no caller pull request opened."
+else
+  base_sha="$(gh api "repos/$repo/git/ref/heads/$default_branch" --jq .object.sha)"
+  caller_branch="claude-pr-review"
+  if gh api -X POST "repos/$repo/git/refs" -f ref="refs/heads/$caller_branch" -f sha="$base_sha" >/dev/null &&
+     gh api -X PUT "repos/$repo/contents/.github/workflows/claude-review.yml" \
+       -f message="Add Claude PR review on Amazon Bedrock" -f branch="$caller_branch" \
+       -f content="$(base64 <"$caller" | tr -d '\n')" >/dev/null; then
+    caller_pr="$(gh pr create -R "$repo" --head "$caller_branch" --base "$default_branch" \
+      --title "Add Claude PR review on Amazon Bedrock" \
+      --body "Adds the caller for the shared Claude PR review workflow in [$self](https://github.com/$self), pinned to \`$sha\`.
+
+Merge after $allow_pr is merged and its **Update review role trust** run has passed; until then the review job can't sign in to AWS.")"
+    echo "Caller pull request: $caller_pr"
+  else
+    echo "Couldn't open the caller pull request (writing workflow files needs a token with the 'workflow' scope)."
+    echo "Add this as .github/workflows/claude-review.yml in $repo by hand:"
+    sed 's/^/  /' "$caller"
+  fi
+fi
+
+# 3. Org secrets: add the repo to each secret's selected repositories (needs admin:org).
+missing=()
+for s in "${secrets[@]}"; do
+  if ! gh api -X PUT "orgs/ets-berkeley-edu/actions/secrets/$s/repositories/$repo_id" >/dev/null 2>&1; then
+    missing+=("$s")
+  fi
+done
+
+echo
+echo "== Still to do"
+echo "1. Get $allow_pr reviewed and merged, then check its Update review role trust run passed."
+[[ -n "$caller_pr" ]] && echo "2. Then merge $caller_pr."
+if [[ ${#missing[@]} -gt 0 ]]; then
+  echo "3. An org owner adds $repo to the selected repositories of: ${missing[*]}"
+  echo "   (Org settings > Secrets and variables > Actions; this token can't, it needs admin:org.)"
+fi

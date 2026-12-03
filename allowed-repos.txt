@@ -1,0 +1,12 @@
+# Repos whose pull_request runs may assume the github-claude-pr-review role: the role stack's GitHubSubjects.
+#
+# One repo per line: <owner>/<name> <OIDC subject prefix>, exactly as GitHub issues the subject
+# (gh api repos/OWNER/REPO/actions/oidc/customization/sub). Above each line, a comment with the date, why, and the
+# data classification check: PR diffs go to Bedrock in our AWS account.
+#
+# Add repos with scripts/add-repo, which fills this in and opens the pull request. Merging the pull request to main
+# updates the role (workflow update-trust). Never add BOAC, Damien or Diablo until their data classification is
+# confirmed; scripts/trust.py refuses them.
+
+# 2026-11-30: pilot (Serena). Code only, no student data.
+ets-berkeley-edu/cspace-media-server repo:ets-berkeley-edu@283538/cspace-media-server@1410958489
