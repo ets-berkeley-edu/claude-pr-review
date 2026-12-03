@@ -15,18 +15,22 @@ Standard library only. Subcommands:
                            Modify of ReviewRole with no replacement.
 
 Exit status: 0 on success, 1 on a validation failure, 2 on a usage error.
+
+For tests in a sandbox outside the org, ALLOWLIST_ORG and ALLOWLIST_ORG_ID override the org and its numeric ID.
+The workflows here don't set them.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-ORG = "ets-berkeley-edu"
-ORG_ID = "283538"
+ORG = os.environ.get("ALLOWLIST_ORG", "ets-berkeley-edu")
+ORG_ID = os.environ.get("ALLOWLIST_ORG_ID", "283538")
 ALLOWLIST = Path(__file__).resolve().parent.parent / "allowed-repos.txt"
 
 # Repos that handle student data. Remove one only by a reviewed pull request, after its data classification is
