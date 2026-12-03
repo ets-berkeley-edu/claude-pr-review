@@ -57,7 +57,7 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
 5. **The allowlist deployer**, so adding repos never needs AWS access again. Ops deploys the deployer role once:
 
    ```bash
-   aws cloudformation deploy --stack-name claude-pr-review-deployer --template-file aws/claude-pr-review-deployer.yaml --capabilities CAPABILITY_NAMED_IAM --tags Project=claude-pr-review
+   aws cloudformation deploy --region us-west-2 --stack-name claude-pr-review-deployer --template-file aws/claude-pr-review-deployer.yaml --capabilities CAPABILITY_NAMED_IAM --tags Project=claude-pr-review
    ```
 
    Its default `GitHubDeploySubject` is this repo's subject plus `:environment:aws-trust`. The role can only run
@@ -65,8 +65,10 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
 
    Then, in this repo (an admin):
 
-   - **Branch protection on `main`:** require a pull request with one approval, so every change to
-     `allowed-repos.txt` is reviewed. Optionally require the **Check allowlist** check.
+   - **Branch protection on `main`:** require a pull request with one approval, dismiss stale approvals when new
+     commits are pushed, require approval of the most recent push, and include administrators, so every change
+     to `allowed-repos.txt` is reviewed as merged. Don't make **Check allowlist** a required check: it only runs
+     when the lists, scripts or workflows change, so other pull requests would wait for it forever.
    - **Environment `aws-trust`:** Settings > Environments > New environment. Under Deployment branches and tags,
      choose Selected branches and tags and add `main`. Add the environment secret `AWS_TRUST_DEPLOYER_ROLE_ARN`
      with the stack's `DeployerRoleArn` output.
@@ -89,7 +91,8 @@ The second argument is the data classification note: PR diffs go to Bedrock in o
 repo may send them. Public repos are fine: everything in them, pull requests included, is already public. A
 private repo may hold data that must not leave GitHub: the script refuses it unless you pass `--private`, and the
 note must say who cleared it (for example "Code only; cleared by the system owner, 2026-12-10"). Its allowlist
-pull request is labeled so the reviewer checks that. The script:
+pull request's title starts with `[private repo]` so the reviewer checks that. Nothing else checks it: CI
+doesn't look up visibility, so a private repo added to `allowed-repos.txt` by hand is caught only by its reviewer. The script:
 
 1. Refuses a repo listed in [denied-repos.txt](denied-repos.txt). Looks up the repo's OIDC subject and visibility on
    GitHub and checks it (`scripts/trust.py check`: right org, no wildcards or duplicates, not denied, and the trust
@@ -120,8 +123,9 @@ The script:
    An archived or deleted repo gets no pull request.
 2. Opens a pull request here removing the repo, and the comment above it, from `allowed-repos.txt`. Once it's
    reviewed and merged, **Update review role trust** takes the repo off the role.
-3. Removes the repo from both org secrets' selected repositories if your token has `admin:org`; otherwise it tells
-   you what an org owner has to do.
+3. Ends by printing the last step: once both are merged, take the repo off both org secrets' selected
+   repositories (an org owner, or the `gh api` commands it prints, with an `admin:org` token). It doesn't do this
+   itself, because the repo's review check would fail until the pull request in step 1 is merged.
 
 Add `--deny "reason; decided by NAME"` to also put the repo in [denied-repos.txt](denied-repos.txt) in the same
 pull request, so it can't be added again. `--deny` also works for a repo that was never allowed.
@@ -140,7 +144,8 @@ allowed, remove it from `allowed-repos.txt` in the same pull request.
 
 **Size limit.** IAM allows a 2,048-character trust policy by default, about 22 repos. `scripts/trust.py check`
 fails before that; then ask Ops to raise the account's "Role trust policy length" quota to 4,096 (about 48 repos)
-and run the check with `--max-policy-chars 4096` (in both workflows).
+and set the repository variable `TRUST_MAX_POLICY_CHARS` to `4096` (Settings > Secrets and variables > Actions >
+Variables). Both workflows and `scripts/update-trust.sh` read it.
 
 **By hand** (if the deployer isn't set up): Ops runs `AWS_REGION=us-west-2 scripts/update-trust.sh` with their own
 credentials after the list is merged. `--dry-run` creates and checks the change set without executing it.

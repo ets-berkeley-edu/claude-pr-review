@@ -55,7 +55,9 @@ self="ets-berkeley-edu/claude-pr-review"
 echo "== $repo"
 git -C "$root" fetch -q origin main
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+start_branch="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
+# On any exit, clean up and go back to the branch you started on.
+trap 'rm -rf "$tmp"; git -C "$root" switch -q "$start_branch" 2>/dev/null || true' EXIT
 # The deny list as merged on main (empty if main doesn't have the file yet).
 git -C "$root" show origin/main:denied-repos.txt >"$tmp/denied-repos.txt" 2>/dev/null || : >"$tmp/denied-repos.txt"
 python3 "$here/trust.py" denied --denied "$tmp/denied-repos.txt" "$repo"
@@ -76,7 +78,7 @@ if [[ "$visibility" != "public" ]]; then
     echo "  data classification is cleared, run again with --private and a note that says who cleared it." >&2
     exit 1
   fi
-  echo "Private repo: the allowlist pull request will be labeled so its reviewer checks the clearance."
+  echo "Private repo: the allowlist pull request title starts with "[private repo]" so its reviewer checks the clearance."
 fi
 kind="$([[ "$visibility" == "public" ]] && echo "" || echo "[$visibility repo] ")"
 
@@ -105,7 +107,6 @@ if $dry_run; then
 fi
 
 python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt" --denied "$tmp/denied-repos.txt"
-start_branch="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
 git -C "$root" switch -q -c "$branch" origin/main
 cp "$tmp/allowed-repos.txt" "$list"
 git -C "$root" add allowed-repos.txt
@@ -128,7 +129,11 @@ if gh api "repos/$repo/contents/.github/workflows/claude-review.yml?ref=$default
 else
   base_sha="$(gh api "repos/$repo/git/ref/heads/$default_branch" --jq .object.sha)"
   caller_branch="claude-pr-review"
-  if gh api -X POST "repos/$repo/git/refs" -f ref="refs/heads/$caller_branch" -f sha="$base_sha" >/dev/null &&
+  if gh api "repos/$repo/git/ref/heads/$caller_branch" >/dev/null 2>&1; then
+    echo "$repo already has a branch $caller_branch (an earlier run?); no caller pull request opened."
+    echo "Finish that branch's pull request, or delete the branch and add this as .github/workflows/claude-review.yml:"
+    sed 's/^/  /' "$caller"
+  elif gh api -X POST "repos/$repo/git/refs" -f ref="refs/heads/$caller_branch" -f sha="$base_sha" >/dev/null &&
      gh api -X PUT "repos/$repo/contents/.github/workflows/claude-review.yml" \
        -f message="Add Claude PR review on Amazon Bedrock" -f branch="$caller_branch" \
        -f content="$(base64 <"$caller" | tr -d '\n')" >/dev/null; then
@@ -139,7 +144,8 @@ else
 Merge after $allow_pr is merged and its **Update review role trust** run has passed; until then the review job can't sign in to AWS.")"
     echo "Caller pull request: $caller_pr"
   else
-    echo "Couldn't open the caller pull request (writing workflow files needs a token with the 'workflow' scope)."
+    echo "Couldn't open the caller pull request (see the error above; writing workflow files needs the 'workflow'"
+    echo "scope). Delete its $caller_branch branch if it was made."
     echo "Add this as .github/workflows/claude-review.yml in $repo by hand:"
     sed 's/^/  /' "$caller"
   fi

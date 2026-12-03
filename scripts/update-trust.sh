@@ -5,12 +5,18 @@
 # Run by .github/workflows/update-trust.yml with the deployer role. To test from a laptop against a sandbox
 # account: AWS_PROFILE=<profile> AWS_REGION=us-west-2 scripts/update-trust.sh [--dry-run]
 #
+# TRUST_MAX_POLICY_CHARS raises the trust policy size check (default 2048) once Ops raises the IAM quota.
 # --dry-run creates the change set, checks it, prints it and deletes it without executing it.
 # Prints no ARNs or account numbers; in Actions, configure-aws-credentials also masks the account ID.
 set -euo pipefail
 
 dry_run=false
-[[ "${1:-}" == "--dry-run" ]] && dry_run=true
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) dry_run=true ;;
+    *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
+  esac
+done
 
 stack="${STACK:-claude-pr-review}"
 region="${AWS_REGION:?set AWS_REGION}"

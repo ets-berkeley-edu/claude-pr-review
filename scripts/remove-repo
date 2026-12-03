@@ -9,8 +9,8 @@
 #   2. Opens a pull request here removing the repo (and the comment above it) from allowed-repos.txt, and with
 #      --deny also adding it to denied-repos.txt so it can't come back. Merging it runs Update review role trust,
 #      which takes the repo off the AWS role.
-#   3. Tries to remove the repo from the org secrets' selected repositories. This needs a token with admin:org; if
-#      it can't, it prints what an org owner has to do.
+#   3. Prints the last step: once both are merged, take the repo off the org secrets' selected repositories (an
+#      org owner, or a token with admin:org). Not done now: the repo's review check would fail until step 1 merges.
 #
 # A repo that's archived or gone gets no caller pull request (there's nothing to merge into). The allowlist can't
 # be emptied: the stack needs at least one repo, so removing the last one is an Ops job (delete the stack).
@@ -50,20 +50,38 @@ workflow=".github/workflows/claude-review.yml"
 echo "== $repo"
 git -C "$root" fetch -q origin main
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+start_branch="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
+# On any exit, clean up and go back to the branch you started on.
+trap 'rm -rf "$tmp"; git -C "$root" switch -q "$start_branch" 2>/dev/null || true' EXIT
 git -C "$root" show origin/main:allowed-repos.txt >"$tmp/allowed-repos.txt"
 git -C "$root" show origin/main:denied-repos.txt >"$tmp/denied-repos.txt" 2>/dev/null || : >"$tmp/denied-repos.txt"
 
+# gh api that tells "not found" (exit 1) from every other failure (exit 2, with the error shown).
+gh_get() {
+  local out
+  if out="$(gh api "$@" 2>"$tmp/gh-err")"; then printf '%s\n' "$out"; return 0; fi
+  grep -q "HTTP 404" "$tmp/gh-err" && return 1
+  cat "$tmp/gh-err" >&2
+  return 2
+}
+
 # The repo on GitHub: it may be archived or gone.
 repo_id="" default_branch="" archived="false" has_caller=false
-if info="$(gh api "repos/$repo" --jq '"\(.id) \(.default_branch) \(.archived)"' 2>/dev/null)"; then
+rc=0; info="$(gh_get "repos/$repo" --jq '"\(.id) \(.default_branch) \(.archived)"')" || rc=$?
+if [[ $rc -eq 0 ]]; then
   read -r repo_id default_branch archived <<<"$info"
-  if gh api "repos/$repo/contents/$workflow?ref=$default_branch" >/dev/null 2>&1; then
-    has_caller=true
-  fi
+  rc=0; gh_get "repos/$repo/contents/$workflow?ref=$default_branch" >/dev/null || rc=$?
+  case $rc in
+    0) has_caller=true ;;
+    1) ;;
+    *) echo "error: couldn't check $repo for $workflow" >&2; exit 1 ;;
+  esac
   echo "On GitHub: default branch $default_branch, archived: $archived, caller workflow: $has_caller"
+elif [[ $rc -eq 1 ]]; then
+  echo "On GitHub: $repo not found (deleted, renamed, or not visible to you); skipping its caller pull request."
 else
-  echo "On GitHub: can't read $repo (deleted, renamed or no access); skipping its caller pull request and secrets."
+  echo "error: couldn't read $repo on GitHub" >&2
+  exit 1
 fi
 
 # The new lists, checked with the real checker.
@@ -101,7 +119,9 @@ if $dry_run; then
     diff <(git -C "$root" show origin/main:denied-repos.txt 2>/dev/null || true) "$tmp/denied-repos.txt" \
       | sed 's/^/    denied-repos.txt: /' || true
   fi
-  if [[ -n "$repo_id" ]] && { $listed || $has_caller; }; then echo "  remove $repo from the org secrets: ${secrets[*]}"; fi
+  if [[ -n "$repo_id" ]] && { $listed || $has_caller; }; then
+    echo "  then tell you to take $repo off the org secrets: ${secrets[*]}"
+  fi
   exit 0
 fi
 
@@ -111,6 +131,10 @@ if $has_caller && [[ "$archived" != "true" ]]; then
   base_sha="$(gh api "repos/$repo/git/ref/heads/$default_branch" --jq .object.sha)"
   file_sha="$(gh api "repos/$repo/contents/$workflow?ref=$default_branch" --jq .sha)"
   caller_branch="remove-claude-pr-review"
+  if gh api "repos/$repo/git/ref/heads/$caller_branch" >/dev/null 2>&1; then
+    echo "error: $repo already has a branch $caller_branch (an earlier run?). Finish or delete it, then run again." >&2
+    exit 1
+  fi
   if gh api -X POST "repos/$repo/git/refs" -f ref="refs/heads/$caller_branch" -f sha="$base_sha" >/dev/null &&
      gh api -X DELETE "repos/$repo/contents/$workflow" -f message="Remove Claude PR review" \
        -f branch="$caller_branch" -f sha="$file_sha" >/dev/null; then
@@ -121,8 +145,8 @@ if $has_caller && [[ "$archived" != "true" ]]; then
 Merge this before the allowlist pull request in $self; otherwise pull requests here get a failing review check once the repo is off the AWS role.")"
     echo "Caller pull request: $caller_pr"
   else
-    echo "Couldn't open the caller pull request (changing workflow files needs a token with the 'workflow' scope)."
-    echo "Delete $workflow in $repo by hand, in a pull request."
+    echo "Couldn't open the caller pull request (see the error above; changing workflow files needs the 'workflow'"
+    echo "scope). Delete $workflow in $repo by hand, in a pull request, and delete its $caller_branch branch if made."
   fi
 elif $has_caller; then
   echo "$repo is archived; its caller workflow can't run, so no pull request is needed there."
@@ -132,7 +156,6 @@ fi
 allow_pr=""
 if $listed || [[ -n "$deny_reason" ]]; then
   branch="remove-repo/$name"
-  start_branch="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
   git -C "$root" switch -q -c "$branch" origin/main
   cp "$tmp/allowed-repos.txt" "$root/allowed-repos.txt"
   cp "$tmp/denied-repos.txt" "$root/denied-repos.txt"
@@ -141,31 +164,28 @@ if $listed || [[ -n "$deny_reason" ]]; then
   [[ -n "$deny_reason" ]] && title="$($listed && echo "Remove and deny" || echo "Deny") $repo for Claude PR review"
   git -C "$root" commit -q -m "$title" ${deny_reason:+-m "Denied: $deny_reason"}
   git -C "$root" push -q -u origin "$branch"
-  body="$($listed && echo "Removes \`$repo\` from \`allowed-repos.txt\`. Merging runs **Update review role trust**, which takes the repo off the AWS role.")"
   tick='`'
-  [[ -n "$deny_reason" ]] && body+=$'\n\n'"Adds it to ${tick}denied-repos.txt${tick}, so it can't be added again: $deny_reason"
+  body=""
+  if $listed; then
+    body="Removes ${tick}$repo${tick} from ${tick}allowed-repos.txt${tick}. Merging runs **Update review role trust**, which takes the repo off the AWS role."
+  fi
+  [[ -n "$deny_reason" ]] && body+="${body:+$'\n\n'}Adds ${tick}$repo${tick} to ${tick}denied-repos.txt${tick}, so it can't be added again: $deny_reason"
   [[ -n "$caller_pr" ]] && body+="$(printf '\n\nMerge %s first.' "$caller_pr")"
   allow_pr="$(gh pr create -R "$self" --head "$branch" --base main --title "$title" --body "$body")"
   git -C "$root" switch -q "$start_branch"
   echo "Allowlist pull request: $allow_pr"
 fi
 
-# 3. Org secrets: remove the repo from each secret's selected repositories (needs admin:org). Skipped for a repo
-#    that was never set up (deny only).
-missing=()
-if [[ -n "$repo_id" ]] && { $listed || $has_caller; }; then
-  for s in "${secrets[@]}"; do
-    if ! gh api -X DELETE "orgs/ets-berkeley-edu/actions/secrets/$s/repositories/$repo_id" >/dev/null 2>&1; then
-      missing+=("$s")
-    fi
-  done
-fi
-
+# 3. What's left. The org secrets come last, once the repo no longer runs the review.
 echo
 echo "== Still to do"
 [[ -n "$caller_pr" ]] && echo "1. Merge $caller_pr."
 [[ -n "$allow_pr" ]] && echo "2. Then get $allow_pr reviewed and merged, and check its Update review role trust run passed."
-if [[ ${#missing[@]} -gt 0 ]]; then
-  echo "3. An org owner removes $repo from the selected repositories of: ${missing[*]}"
-  echo "   (Org settings > Secrets and variables > Actions; this token can't, it needs admin:org.)"
+if [[ -n "$repo_id" ]] && { $listed || $has_caller; }; then
+  echo "3. Then take $repo off the selected repositories of the org secrets ${secrets[*]}"
+  echo "   (an org owner: Org settings > Secrets and variables > Actions; or, with an admin:org token:"
+  for s in "${secrets[@]}"; do
+    echo "     gh api -X DELETE orgs/ets-berkeley-edu/actions/secrets/$s/repositories/$repo_id"
+  done
+  echo "   )"
 fi

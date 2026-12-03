@@ -27,4 +27,6 @@ jobs:
           persist-credentials: false
 
       - name: Check allowed-repos.txt
+        env:
+          TRUST_MAX_POLICY_CHARS: ${{ vars.TRUST_MAX_POLICY_CHARS }}
         run: python3 scripts/trust.py check

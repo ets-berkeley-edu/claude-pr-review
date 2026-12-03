@@ -33,11 +33,23 @@ jobs:
     env:
       AWS_REGION: us-west-2
       STACK: claude-pr-review
+      TRUST_MAX_POLICY_CHARS: ${{ vars.TRUST_MAX_POLICY_CHARS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
+
+      # A re-run of an old run would apply that run's (older) list. Only main's current commit may apply.
+      - name: Check this is main's latest commit
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          head="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [[ "$head" != "$SHA" ]]; then
+            echo "::error::This run is for $SHA, but main is now at $head. Run the workflow again from main instead of re-running this one."
+            exit 1
+          fi
 
       - name: Check allowed-repos.txt
         run: python3 scripts/trust.py check

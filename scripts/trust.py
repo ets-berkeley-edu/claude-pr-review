@@ -228,7 +228,8 @@ def cmd_remove(args: argparse.Namespace) -> int:
         start -= 1
     # Don't take the file's header: only a comment block separated from the previous entry or header by a blank line
     # counts as the entry's own, and only if the line before that block is blank (or it's the first block).
-    if start > 1 and lines[start - 2].strip() != "":
+    # A block that reaches line 1 is the file's header, not the entry's.
+    if start == 1 or lines[start - 2].strip() != "":
         start = end
     del lines[start - 1:end]
     # Collapse the blank lines left behind.
@@ -250,7 +251,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     if size > args.max_policy_chars:
         errors.append(
             f"the trust policy would be about {size} characters, over the {args.max_policy_chars} limit. Ask Ops to "
-            "raise the IAM quota 'Role trust policy length' (to 4,096), then run with --max-policy-chars 4096"
+            "raise the IAM quota 'Role trust policy length' (to 4,096), then set the repository variable TRUST_MAX_POLICY_CHARS to 4096"
         )
     if errors:
         return fail(errors)
@@ -333,7 +334,10 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("check")
     p.add_argument("--online", action="store_true")
-    p.add_argument("--max-policy-chars", type=int, default=TRUST_POLICY_LIMIT)
+    p.add_argument(
+        "--max-policy-chars", type=int, default=int(os.environ.get("TRUST_MAX_POLICY_CHARS") or TRUST_POLICY_LIMIT),
+        help="default: $TRUST_MAX_POLICY_CHARS, else %(default)s",
+    )
     p.add_argument("--file", default=str(ALLOWLIST))
     p.add_argument("--denied", default=str(DENYLIST))
     p.set_defaults(func=cmd_check)

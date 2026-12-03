@@ -5,7 +5,7 @@ Description: >-
   changes nothing but the github-claude-pr-review role's trust policy.
 
 # Deploy once per account, after the claude-pr-review stack (needs IAM rights to create a role, so Ops does it):
-#   aws cloudformation deploy --stack-name claude-pr-review-deployer \
+#   aws cloudformation deploy --region us-west-2 --stack-name claude-pr-review-deployer \
 #     --template-file aws/claude-pr-review-deployer.yaml --capabilities CAPABILITY_NAMED_IAM \
 #     --tags Project=claude-pr-review
 # Then store the DeployerRoleArn output as the aws-trust environment secret AWS_TRUST_DEPLOYER_ROLE_ARN in
@@ -77,11 +77,9 @@ Resources:
                   - cloudformation:ExecuteChangeSet
                   - cloudformation:DeleteChangeSet
                   - cloudformation:GetTemplate
-                Resource:
-                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ReviewStackName}/*
-                  # Only change sets named by scripts/update-trust.sh, so this role can't run anyone else's
-                  # pending change set (on another stack, perhaps with a service role).
-                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:changeSet/allowlist-*/*
+                # Change-set actions are authorized against the stack, so this also keeps the role off every
+                # other stack's change sets.
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ReviewStackName}/*
               - Sid: OnlyTheReviewRolesTrustPolicy
                 # The only IAM write. With a template of its own, a change set still can't do more than this: any
                 # other resource change needs permissions this role lacks, so it fails and rolls back.
