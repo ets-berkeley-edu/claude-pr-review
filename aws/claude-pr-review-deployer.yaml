@@ -13,12 +13,15 @@ Description: >-
 #
 # What limits it:
 # - Trust: only workflow jobs of the listed repo that run in the aws-trust GitHub environment. That environment
-#   only accepts deployments from main, and main needs a reviewed pull request.
+#   only accepts deployments from main, and main needs a reviewed pull request. Each run also waits for an Ops
+#   reviewer to approve it (the environment's required reviewers, admins can't bypass).
 # - CloudFormation: change sets on the review stack only. No service role, so CloudFormation acts with this role's
 #   own permissions:
 # - IAM: write access to nothing but the review role's trust policy (UpdateAssumeRolePolicy), plus reads of that
 #   role. A change set that touches the role's permissions, the SNS topic or anything else fails and rolls back.
 # - The update-trust workflow also refuses any change set that is not exactly one Modify of ReviewRole.
+# - IAM can't limit the content of the trust policy this role writes; the Ops approval above is the control, and
+#   aws/claude-pr-review-trust-alert.yaml emails an alert on every change.
 #
 # Tested December 3, 2026 in a sandbox account: adding and removing a repo work with exactly these permissions
 # (CloudTrail showed no denied calls), and the IAM policy simulator denies everything beyond them.

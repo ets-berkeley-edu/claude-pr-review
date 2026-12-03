@@ -1,0 +1,130 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Emails an alert whenever the trust or permissions of the Claude PR review roles change (github-claude-pr-review
+  and its deployer), whoever makes the change. Expected allowlist updates alert too, so each one can be matched to
+  an approved run of the update-trust workflow.
+
+# Deploy once per account, in us-east-1 (IAM is a global service: its API events reach EventBridge only there):
+#   aws cloudformation deploy --region us-east-1 --stack-name claude-pr-review-trust-alert \
+#     --template-file aws/claude-pr-review-trust-alert.yaml \
+#     --parameter-overrides AlertEmail=<team list address> --tags Project=claude-pr-review
+# Then confirm the subscription from the email AWS sends.
+#
+# Needs a CloudTrail trail that records write management events in us-east-1 (a multi-Region trail does). Without
+# one, EventBridge gets no IAM events and this never fires.
+#
+# The topic uses its own KMS key: EventBridge can't publish to a topic encrypted with the AWS managed SNS key.
+# The key costs about $1 a month.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+$"
+    Description: Where alerts go; a team list rather than a person.
+  ReviewRoleName:
+    Type: String
+    Default: github-claude-pr-review
+  DeployerRoleName:
+    Type: String
+    Default: github-claude-pr-review-deployer
+
+Rules:
+  OnlyInUsEast1:
+    Assertions:
+      - Assert: !Equals [!Ref AWS::Region, us-east-1]
+        AssertDescription: Deploy this stack in us-east-1, where IAM API events reach EventBridge.
+
+Resources:
+  AlertKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: Encrypts the Claude PR review trust-alert topic
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministersTheKey
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: "*"
+          - Sid: EventBridgePublishesToTheTopic
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: claude-pr-review-trust-alerts
+      KmsMasterKeyId: !Ref AlertKey
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlertTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: OnlyThisRulePublishes
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt TrustChangeRule.Arn
+
+  TrustChangeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: claude-pr-review-trust-change
+      Description: Trust or permission changes on the Claude PR review roles
+      State: ENABLED
+      EventPattern:
+        source: [aws.iam]
+        detail-type: [AWS API Call via CloudTrail]
+        detail:
+          eventSource: [iam.amazonaws.com]
+          eventName:
+            - UpdateAssumeRolePolicy
+            - PutRolePolicy
+            - DeleteRolePolicy
+            - AttachRolePolicy
+            - DetachRolePolicy
+            - PutRolePermissionsBoundary
+            - DeleteRolePermissionsBoundary
+            - DeleteRole
+          requestParameters:
+            roleName:
+              - !Ref ReviewRoleName
+              - !Ref DeployerRoleName
+      Targets:
+        - Id: email
+          Arn: !Ref AlertTopic
+          InputTransformer:
+            InputPathsMap:
+              event: $.detail.eventName
+              role: $.detail.requestParameters.roleName
+              who: $.detail.userIdentity.arn
+              when: $.detail.eventTime
+            # Who made the change, not the new policy itself. An update-trust run shows up as
+            # .../github-claude-pr-review-deployer/update-trust-<run id>.
+            InputTemplate: |
+              "Claude PR review roles: <event> on <role> at <when> by <who> (failed attempts alert too). Expected only from an approved run of the Update review role trust workflow in ets-berkeley-edu/claude-pr-review; the session name ends in its run ID. If you can't match it to a run, treat it as an incident."
+
+Outputs:
+  AlertTopicName:
+    Value: !GetAtt AlertTopic.TopicName

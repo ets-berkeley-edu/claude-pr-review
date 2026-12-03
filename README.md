@@ -11,6 +11,7 @@ Amazon Bedrock; GitHub authenticates to AWS with OIDC, so no AWS keys or Anthrop
 | The repos the role trusts | [allowed-repos.txt](allowed-repos.txt) | This repo; a merge to main updates the role |
 | Repos that may never be added | [denied-repos.txt](denied-repos.txt) | This repo; empty for now |
 | Deployer role (changes only the review role's trust list) | [aws/claude-pr-review-deployer.yaml](aws/claude-pr-review-deployer.yaml) | CloudFormation stack, once per AWS account |
+| Alert on any change to the roles' trust or permissions | [aws/claude-pr-review-trust-alert.yaml](aws/claude-pr-review-trust-alert.yaml) | CloudFormation stack in us-east-1, once per AWS account |
 | Allowlist workflows and tools | [update-trust.yml](.github/workflows/update-trust.yml), [check-allowlist.yml](.github/workflows/check-allowlist.yml), [scripts/](scripts/) | This repo |
 
 The AWS piece is standalone CloudFormation rather than Terraform because repos differ: Serena and BMU use
@@ -63,15 +64,39 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
    Its default `GitHubDeploySubject` is this repo's subject plus `:environment:aws-trust`. The role can only run
    change sets on the `claude-pr-review` stack, and its only IAM write is the review role's trust policy.
 
+   IAM can't limit what that write puts in the trust policy, so two controls sit around it: an Ops approval on
+   every run (the `aws-trust` environment, below), and an email alert on every change. Before deploying, Ops
+   checks that the review stack has no service role (this should print `None`; a service role would replace the
+   deployer's limits with its own):
+
+   ```bash
+   aws cloudformation describe-stacks --region us-west-2 --stack-name claude-pr-review --query "Stacks[0].RoleARN" --output text
+   ```
+
+   Then the alert, in **us-east-1** (IAM's API events reach EventBridge only there; it needs a CloudTrail trail that
+   records write management events in us-east-1). Use a team list, not a person, and confirm the subscription:
+
+   ```bash
+   aws cloudformation deploy --region us-east-1 --stack-name claude-pr-review-trust-alert --template-file aws/claude-pr-review-trust-alert.yaml --parameter-overrides AlertEmail=<team list address> --tags Project=claude-pr-review
+   ```
+
    Then, in this repo (an admin):
 
    - **Branch protection on `main`:** require a pull request with one approval, dismiss stale approvals when new
      commits are pushed, require approval of the most recent push, and include administrators, so every change
      to `allowed-repos.txt` is reviewed as merged. Don't make **Check allowlist** a required check: it only runs
      when the lists, scripts or workflows change, so other pull requests would wait for it forever.
-   - **Environment `aws-trust`:** Settings > Environments > New environment. Under Deployment branches and tags,
-     choose Selected branches and tags and add `main`. Add the environment secret `AWS_TRUST_DEPLOYER_ROLE_ARN`
-     with the stack's `DeployerRoleArn` output.
+   - **Environment `aws-trust`:** Settings > Environments > New environment.
+     - **Required reviewers:** the Ops approvers (people or an Ops team). Check **Prevent self-review** and
+       uncheck **Allow administrators to bypass configured protection rules**. Every run then waits for an Ops
+       approval before it can sign in to AWS, so a trust change needs a reviewed merge *and* an Ops approval.
+     - **Deployment branches and tags:** Selected branches and tags, add `main`.
+     - **Environment secret** `AWS_TRUST_DEPLOYER_ROLE_ARN`: the stack's `DeployerRoleArn` output.
+
+     Approvers: open the waiting run, check what changed in `allowed-repos.txt` (and in `scripts/`, `aws/` or
+     `.github/`, which decide what the run does) since the last approved run, then approve. If a newer run is
+     waiting, approve that one: a run whose commit is no longer main's head stops without changing anything.
+     Each change then arrives as an alert naming `update-trust-<run id>`.
    - Run **Update review role trust** once by hand (Actions tab). With the list matching the stack, it should say
      there's nothing to do.
 

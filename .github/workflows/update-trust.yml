@@ -1,11 +1,14 @@
 # When allowed-repos.txt changes on main, make the github-claude-pr-review role trust exactly those repos.
 #
 # Security model:
-# - Runs only on main (push or manual run) in the aws-trust environment, which accepts deployments from main only.
-#   main needs a reviewed pull request, so every change to the list is reviewed.
+# - Runs only on main (push or manual run) in the aws-trust environment, which accepts deployments from main only
+#   and waits for an Ops reviewer to approve each run. main needs a reviewed pull request, so every change to the
+#   list is reviewed and then approved by Ops before it reaches AWS.
 # - Assumes the deployer role (aws/claude-pr-review-deployer.yaml) through GitHub OIDC; no AWS keys. That role can
 #   only change the review role's trust policy, through change sets on the review stack.
 # - scripts/update-trust.sh refuses any change set that is not exactly one Modify of ReviewRole.
+# - aws/claude-pr-review-trust-alert.yaml emails an alert on every change to the role's trust; the session name
+#   update-trust-<run id> ties each alert to its run.
 name: Update review role trust
 
 on:
@@ -57,6 +60,7 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_TRUST_DEPLOYER_ROLE_ARN }}
+          role-session-name: update-trust-${{ github.run_id }}
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true
 
