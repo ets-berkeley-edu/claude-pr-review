@@ -55,7 +55,14 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
 4. **Publish this repo** as `ets-berkeley-edu/claude-pr-review` (public, so other org repos can call the workflow).
    Tag a release and pin callers to its commit SHA.
 
-5. **The allowlist deployer**, so adding repos never needs AWS access again. Ops deploys the deployer role once:
+5. **The allowlist deployer**, so adding repos never needs AWS access again.
+
+   **First, before `.github/workflows/update-trust.yml` is on `main`:** create the `aws-trust` environment with its
+   protection rules (below; the secret can wait). If a workflow names an environment that doesn't exist, GitHub
+   creates it with **no protection rules**, so the first run would have no Ops approval and no branch limit. A run
+   before the secret exists fails at the AWS sign-in step and changes nothing.
+
+   Ops deploys the deployer role once:
 
    ```bash
    aws cloudformation deploy --region us-west-2 --stack-name claude-pr-review-deployer --template-file aws/claude-pr-review-deployer.yaml --capabilities CAPABILITY_NAMED_IAM --tags Project=claude-pr-review
@@ -80,7 +87,7 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
    aws cloudformation deploy --region us-east-1 --stack-name claude-pr-review-trust-alert --template-file aws/claude-pr-review-trust-alert.yaml --parameter-overrides AlertEmail=<team list address> --tags Project=claude-pr-review
    ```
 
-   Then, in this repo (an admin):
+   In this repo (an admin; the environment's protection rules come first, as above):
 
    - **Branch protection on `main`:** require a pull request with one approval, dismiss stale approvals when new
      commits are pushed, require approval of the most recent push, and include administrators, so every change
@@ -91,7 +98,8 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
        uncheck **Allow administrators to bypass configured protection rules**. Every run then waits for an Ops
        approval before it can sign in to AWS, so a trust change needs a reviewed merge *and* an Ops approval.
      - **Deployment branches and tags:** Selected branches and tags, add `main`.
-     - **Environment secret** `AWS_TRUST_DEPLOYER_ROLE_ARN`: the stack's `DeployerRoleArn` output.
+     - **Environment secret** `AWS_TRUST_DEPLOYER_ROLE_ARN`: the stack's `DeployerRoleArn` output, once Ops
+       has deployed it.
 
      Approvers: open the waiting run, check what changed in `allowed-repos.txt` (and in `scripts/`, `aws/` or
      `.github/`, which decide what the run does) since the last approved run, then approve. If a newer run is

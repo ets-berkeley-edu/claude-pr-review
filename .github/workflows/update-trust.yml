@@ -6,6 +6,8 @@
 #   list is reviewed and then approved by Ops before it reaches AWS.
 # - Assumes the deployer role (aws/claude-pr-review-deployer.yaml) through GitHub OIDC; no AWS keys. That role can
 #   only change the review role's trust policy, through change sets on the review stack.
+# - Create the aws-trust environment with its protection rules before this file reaches main: GitHub creates a
+#   missing environment with none.
 # - scripts/update-trust.sh refuses any change set that is not exactly one Modify of ReviewRole.
 # - aws/claude-pr-review-trust-alert.yaml emails an alert on every change to the role's trust; the session name
 #   update-trust-<run id> ties each alert to its run.
