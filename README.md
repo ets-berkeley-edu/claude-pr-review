@@ -108,6 +108,18 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
    - Run **Update review role trust** once by hand (Actions tab). With the list matching the stack, it should say
      there's nothing to do.
 
+6. **A change to the role template** (`aws/claude-pr-review-role.yaml`) needs Ops: the update-trust workflow
+   changes only `GitHubSubjects` and always keeps the deployed template. Ops updates the stack with the new
+   template and every parameter as it is: first a change set to inspect (it should be one `Modify` of
+   `ReviewRole`, or whatever the template change says), then run it:
+
+   ```bash
+   aws cloudformation deploy --region us-west-2 --stack-name claude-pr-review --template-file aws/claude-pr-review-role.yaml --capabilities CAPABILITY_NAMED_IAM --no-execute-changeset
+   ```
+
+   For an existing stack, `deploy` keeps the current value of every parameter not given in
+   `--parameter-overrides`; check in the change set that `GitHubSubjects` and `SecurityAlertEmail` are unchanged.
+
 ## Adding a repo
 
 From a clone of this repo, with `gh` signed in:
@@ -265,8 +277,16 @@ limits that remain.
 
 IAM can't limit what `UpdateAssumeRolePolicy` writes. Whoever controls a run could therefore make the review role
 trust anyone, or break the trust list so reviews stop. The review role itself can only invoke one Claude model on
-Bedrock and publish to its security-alert topic, so the worst case is someone else using that model at our cost.
-No other role, resource or data in the account is reachable from it. The checks in `scripts/` (no wildcards, this
+Bedrock and publish to its security-alert topic, so the worst case is someone else using that model at our cost,
+and email to the security-alert list that looks like a review's private finding. No other role, resource or data
+in the account is reachable from it.
+
+In normal operation the role trusts only jobs of this repo's reusable review workflow (the token's
+`job_workflow_ref`), in pull_request runs of the listed repos. A workflow someone adds to a listed repo can't use
+the role, even from a branch of that repo. What a listed repo's caller still controls is the workflow's inputs:
+`extra-instructions` can steer the review, so a security-alert email is a lead to check, not proof. Each one
+names its pull request. And anyone who can push a branch to this repo could point a caller at a changed copy of
+the workflow on that branch: keep write access to this repo as narrow as merge rights. The checks in `scripts/` (no wildcards, this
 org only, exactly one change to `ReviewRole`) live in this repo, so they're defense in depth. The real controls
 are the reviewed merge, the Ops approval and the alert.
 

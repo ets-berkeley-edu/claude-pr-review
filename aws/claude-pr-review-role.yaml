@@ -23,8 +23,15 @@ Parameters:
       with: gh api repos/OWNER/REPO/actions/oidc/customization/sub (use sub_claim_prefix; if use_default is true and
       there is no prefix, it's repo:OWNER/REPO). Repos with immutable subjects look like
       repo:ets-berkeley-edu@283538/cspace-media-server@1410958489, which survives renames and can't be claimed by a
-      recreated repo of the same name. For the whole org later: repo:ets-berkeley-edu@283538/* (immutable repos)
-      and, only if needed, repo:ets-berkeley-edu/* (the rest).
+      recreated repo of the same name. No wildcards: allowed-repos.txt lists each repo, and scripts/trust.py
+      refuses them.
+  ReviewWorkflow:
+    Type: String
+    Default: ets-berkeley-edu/claude-pr-review/.github/workflows/claude-review.yml
+    AllowedPattern: "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+/\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$"
+    Description: >-
+      The reusable review workflow (OWNER/REPO/.github/workflows/FILE), the only workflow whose jobs may assume the
+      role. Checked against the token's job_workflow_ref claim, at any ref, since callers pin it by commit SHA.
   BedrockModel:
     Type: String
     Default: claude-opus-5-5
@@ -98,6 +105,12 @@ Resources:
                   - !Sub
                     - "${Inner}:pull_request"
                     - Inner: !Join [":pull_request,", !Ref GitHubSubjects]
+                # Only jobs of the reusable review workflow, not any pull_request job in those repos: otherwise
+                # anyone who can push a branch to a listed repo could add a workflow that uses the role, for
+                # Bedrock at our cost and for email to the security-alert list that looks like a review's.
+                # job_workflow_ref names the workflow file that defines the job, so a caller's own jobs don't
+                # match. The ref after "@" is the caller's pin (a commit SHA), so any ref is allowed.
+                token.actions.githubusercontent.com:job_workflow_ref: !Sub ${ReviewWorkflow}@*
       Policies:
         - PolicyName: invoke-claude-on-bedrock
           PolicyDocument:

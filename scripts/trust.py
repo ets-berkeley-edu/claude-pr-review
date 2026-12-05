@@ -55,7 +55,9 @@ TRUST_SKELETON = (
     '"arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"},'
     '"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":'
     '{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},"StringLike":'
-    '{"token.actions.githubusercontent.com:sub":[%s]}}}]}'
+    '{"token.actions.githubusercontent.com:sub":[%s],'
+    '"token.actions.githubusercontent.com:job_workflow_ref":'
+    '"ets-berkeley-edu/claude-pr-review/.github/workflows/claude-review.yml@*"}}}]}'
 )
 
 
