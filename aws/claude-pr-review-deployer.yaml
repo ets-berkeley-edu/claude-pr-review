@@ -1,0 +1,102 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Deployer role for the Claude PR review allowlist. GitHub Actions in ets-berkeley-edu/claude-pr-review (main
+  branch, environment aws-trust only) may update the claude-pr-review stack's GitHubSubjects parameter, which
+  changes nothing but the github-claude-pr-review role's trust policy.
+
+# Deploy once per account, after the claude-pr-review stack (needs IAM rights to create a role, so Ops does it):
+#   aws cloudformation deploy --region us-west-2 --stack-name claude-pr-review-deployer \
+#     --template-file aws/claude-pr-review-deployer.yaml --capabilities CAPABILITY_NAMED_IAM \
+#     --tags Project=claude-pr-review
+# Then store the DeployerRoleArn output as the aws-trust environment secret AWS_TRUST_DEPLOYER_ROLE_ARN in
+# ets-berkeley-edu/claude-pr-review.
+#
+# What limits it:
+# - Trust: only workflow jobs of the listed repo that run in the aws-trust GitHub environment. That environment
+#   only accepts deployments from main, and main needs a reviewed pull request. Each run also waits for an Ops
+#   reviewer to approve it (the environment's required reviewers, admins can't bypass).
+# - CloudFormation: change sets on the review stack only. No service role, so CloudFormation acts with this role's
+#   own permissions:
+# - IAM: write access to nothing but the review role's trust policy (UpdateAssumeRolePolicy), plus reads of that
+#   role. A change set that touches the role's permissions, the SNS topic or anything else fails and rolls back.
+# - The update-trust workflow also refuses any change set that is not exactly one Modify of ReviewRole.
+# - IAM can't limit the content of the trust policy this role writes; the Ops approval above is the control, and
+#   aws/claude-pr-review-trust-alert.yaml emails an alert on every change.
+#
+# Tested December 3, 2026 in a sandbox account: adding and removing a repo work with exactly these permissions
+# (CloudTrail showed no denied calls), and the IAM policy simulator denies everything beyond them.
+
+Parameters:
+  GitHubDeploySubject:
+    Type: String
+    Default: repo:ets-berkeley-edu@283538/claude-pr-review@1478353309:environment:aws-trust
+    AllowedPattern: "^repo:[^*?,]+:environment:[A-Za-z0-9._-]+$"
+    Description: >-
+      The exact OIDC subject of the update-trust job: ets-berkeley-edu/claude-pr-review's sub_claim_prefix
+      (gh api repos/ets-berkeley-edu/claude-pr-review/actions/oidc/customization/sub) plus
+      ":environment:aws-trust". No wildcards.
+  ReviewStackName:
+    Type: String
+    Default: claude-pr-review
+    Description: Name of the stack built from aws/claude-pr-review-role.yaml.
+  ReviewRoleName:
+    Type: String
+    Default: github-claude-pr-review
+    Description: The RoleName parameter of that stack.
+  DeployerRoleName:
+    Type: String
+    Default: github-claude-pr-review-deployer
+
+Resources:
+  DeployerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref DeployerRoleName
+      Description: Updates the trust list of the Claude PR review role from the claude-pr-review allowlist
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubDeploySubject
+      Policies:
+        - PolicyName: update-review-role-trust
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ChangeSetsOnTheReviewStackOnly
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:GetTemplate
+                # Change-set actions are authorized against the stack, so this also keeps the role off every
+                # other stack's change sets.
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ReviewStackName}/*
+              - Sid: OnlyTheReviewRolesTrustPolicy
+                # The only IAM write. With a template of its own, a change set still can't do more than this: any
+                # other resource change needs permissions this role lacks, so it fails and rolls back.
+                Effect: Allow
+                Action:
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRoleTags
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ReviewRoleName}
+
+Outputs:
+  DeployerRoleArn:
+    Description: Store as the aws-trust environment secret AWS_TRUST_DEPLOYER_ROLE_ARN in ets-berkeley-edu/claude-pr-review.
+    Value: !GetAtt DeployerRole.Arn

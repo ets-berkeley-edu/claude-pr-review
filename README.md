@@ -8,6 +8,11 @@ Amazon Bedrock; GitHub authenticates to AWS with OIDC, so no AWS keys or Anthrop
 | IAM role (Bedrock invoke only, OIDC-trusted) | [aws/claude-pr-review-role.yaml](aws/claude-pr-review-role.yaml) | CloudFormation stack, once per AWS account |
 | Reusable review workflow (prompt, model, tools) | [.github/workflows/claude-review.yml](.github/workflows/claude-review.yml) | This repo, `ets-berkeley-edu/claude-pr-review` |
 | Caller workflow, ~20 lines | [examples/caller-claude-review.yml](examples/caller-claude-review.yml) | Each repo that opts in |
+| The repos the role trusts | [allowed-repos.txt](allowed-repos.txt) | This repo; a merge to main updates the role |
+| Repos that may never be added | [denied-repos.txt](denied-repos.txt) | This repo; empty for now |
+| Deployer role (changes only the review role's trust list) | [aws/claude-pr-review-deployer.yaml](aws/claude-pr-review-deployer.yaml) | CloudFormation stack, once per AWS account |
+| Alert on any change to the roles' trust or permissions | [aws/claude-pr-review-trust-alert.yaml](aws/claude-pr-review-trust-alert.yaml) | CloudFormation stack in us-east-1, once per AWS account |
+| Allowlist workflows and tools | [update-trust.yml](.github/workflows/update-trust.yml), [check-allowlist.yml](.github/workflows/check-allowlist.yml), [scripts/](scripts/) | This repo |
 
 The AWS piece is standalone CloudFormation rather than Terraform because repos differ: Serena and BMU use
 Terraform, others use none, and one shared role shouldn't belong to any single repo's state.
@@ -50,16 +55,151 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
 4. **Publish this repo** as `ets-berkeley-edu/claude-pr-review` (public, so other org repos can call the workflow).
    Tag a release and pin callers to its commit SHA.
 
+5. **The allowlist deployer**, so adding repos never needs AWS access again.
+
+   **First, before `.github/workflows/update-trust.yml` is on `main`:** create the `aws-trust` environment with its
+   protection rules (below; the secret can wait). If a workflow names an environment that doesn't exist, GitHub
+   creates it with **no protection rules**, so the first run would have no Ops approval and no branch limit. A run
+   before the secret exists fails at the AWS sign-in step and changes nothing.
+
+   Ops deploys the deployer role once:
+
+   ```bash
+   aws cloudformation deploy --region us-west-2 --stack-name claude-pr-review-deployer --template-file aws/claude-pr-review-deployer.yaml --capabilities CAPABILITY_NAMED_IAM --tags Project=claude-pr-review
+   ```
+
+   Its default `GitHubDeploySubject` is this repo's subject plus `:environment:aws-trust`. The role can only run
+   change sets on the `claude-pr-review` stack, and its only IAM write is the review role's trust policy.
+
+   IAM can't limit what that write puts in the trust policy, so two controls sit around it: an Ops approval on
+   every run (the `aws-trust` environment, below), and an email alert on every change. Before deploying, Ops
+   checks that the review stack has no service role (this should print `None`; a service role would replace the
+   deployer's limits with its own):
+
+   ```bash
+   aws cloudformation describe-stacks --region us-west-2 --stack-name claude-pr-review --query "Stacks[0].RoleARN" --output text
+   ```
+
+   Then the alert, in **us-east-1** (IAM's API events reach EventBridge only there; it needs a CloudTrail trail that
+   records write management events in us-east-1). Use a team list, not a person, and confirm the subscription:
+
+   ```bash
+   aws cloudformation deploy --region us-east-1 --stack-name claude-pr-review-trust-alert --template-file aws/claude-pr-review-trust-alert.yaml --parameter-overrides AlertEmail=<team list address> --tags Project=claude-pr-review
+   ```
+
+   In this repo (an admin; the environment's protection rules come first, as above):
+
+   - **Branch protection on `main`:** require a pull request with one approval, dismiss stale approvals when new
+     commits are pushed, require approval of the most recent push, and include administrators, so every change
+     to `allowed-repos.txt` is reviewed as merged. Don't make **Check allowlist** a required check: it only runs
+     when the lists, scripts or workflows change, so other pull requests would wait for it forever.
+   - **Environment `aws-trust`:** Settings > Environments > New environment.
+     - **Required reviewers:** the Ops approvers (people or an Ops team). Check **Prevent self-review** and
+       uncheck **Allow administrators to bypass configured protection rules**. Every run then waits for an Ops
+       approval before it can sign in to AWS, so a trust change needs a reviewed merge *and* an Ops approval.
+     - **Deployment branches and tags:** Selected branches and tags, add `main`.
+     - **Environment secret** `AWS_TRUST_DEPLOYER_ROLE_ARN`: the stack's `DeployerRoleArn` output, once Ops
+       has deployed it.
+
+     Approvers: open the waiting run, check what changed in `allowed-repos.txt` (and in `scripts/`, `aws/` or
+     `.github/`, which decide what the run does) since the last approved run, then approve. If a newer run is
+     waiting, approve that one: a run whose commit is no longer main's head stops without changing anything.
+     Each change then arrives as an alert naming `update-trust-<run id>`.
+   - Run **Update review role trust** once by hand (Actions tab). With the list matching the stack, it should say
+     there's nothing to do.
+
 ## Adding a repo
 
-1. Add the repo's OIDC subject (`gh api repos/OWNER/REPO/actions/oidc/customization/sub`) to `GitHubSubjects`
-   and redeploy the stack (the role trusts only listed repos).
-2. Add the repo to both org secrets' selected repositories.
-3. Copy `examples/caller-claude-review.yml` to the repo's `.github/workflows/claude-review.yml`, fill in the SHA.
-4. Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
+From a clone of this repo, with `gh` signed in:
 
-Once most repos are in, `repo:ets-berkeley-edu@283538/*` covers every repo with immutable subjects; add
-`repo:ets-berkeley-edu/*` only if some repos still use the default subject.
+```bash
+scripts/add-repo --dry-run ets-berkeley-edu/REPO "Code only, no student data"
+```
+
+```bash
+scripts/add-repo ets-berkeley-edu/REPO "Code only, no student data"
+```
+
+The second argument is the data classification note: PR diffs go to Bedrock in our AWS account, so say why this
+repo may send them. Public repos are fine: everything in them, pull requests included, is already public. A
+private repo may hold data that must not leave GitHub: the script refuses it unless you pass `--private`, and the
+note must say who cleared it (for example "Code only; cleared by the system owner, 2026-12-10"). Its allowlist
+pull request's title starts with `[private repo]` so the reviewer checks that. Nothing else checks it: CI
+doesn't look up visibility, so a private repo added to `allowed-repos.txt` by hand is caught only by its reviewer. The script:
+
+1. Refuses a repo listed in [denied-repos.txt](denied-repos.txt). Looks up the repo's OIDC subject and visibility on
+   GitHub and checks it (`scripts/trust.py check`: right org, no wildcards or duplicates, not denied, and the trust
+   policy still fits IAM's size limit).
+2. Opens a pull request here adding the repo to [allowed-repos.txt](allowed-repos.txt). Once it's reviewed and
+   merged, **Update review role trust** updates the role. Nobody touches AWS.
+3. Opens a pull request in the repo adding `.github/workflows/claude-review.yml`, pinned to this repo's `main`
+   (`--sha` to pin another commit). Merge it after step 2's run has passed.
+4. Adds the repo to both org secrets' selected repositories, if your token has `admin:org`; otherwise it tells you
+   what an org owner has to do.
+
+Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
+
+## Removing a repo
+
+```bash
+scripts/remove-repo --dry-run ets-berkeley-edu/REPO
+```
+
+```bash
+scripts/remove-repo ets-berkeley-edu/REPO
+```
+
+The script:
+
+1. Opens a pull request in the repo deleting `.github/workflows/claude-review.yml`. **Merge it first**: if the repo
+   came off the AWS role while the workflow was still there, its pull requests would get a failing review check.
+   An archived or deleted repo gets no pull request.
+2. Opens a pull request here removing the repo, and the comment above it, from `allowed-repos.txt`. Once it's
+   reviewed and merged, **Update review role trust** takes the repo off the role.
+3. Ends by printing the last step: once both are merged, take the repo off both org secrets' selected
+   repositories (an org owner, or the `gh api` commands it prints, with an `admin:org` token). It doesn't do this
+   itself, because the repo's review check would fail until the pull request in step 1 is merged.
+
+Add `--deny "reason; decided by NAME"` to also put the repo in [denied-repos.txt](denied-repos.txt) in the same
+pull request, so it can't be added again. `--deny` also works for a repo that was never allowed.
+
+The allowlist can't be emptied: the stack needs at least one repo, so the script refuses to remove the last one.
+Removing every repo means deleting the stack, which is an Ops job.
+
+## Denying a repo
+
+To deny a repo, public or private, add it to [denied-repos.txt](denied-repos.txt) with a comment saying why and who
+decided (or use `scripts/remove-repo --deny`). `add-repo`, the **Check allowlist** pull request check and **Update
+review role trust** all refuse a denied repo, including one added to `allowed-repos.txt` by hand. If it's already
+allowed, remove it from `allowed-repos.txt` in the same pull request.
+
+## Scripts
+
+Every script prints its usage with `--help`.
+
+| Script | What it does | Who runs it | Needs |
+| - | - | - | - |
+| `scripts/add-repo [--dry-run] [--private] [--sha SHA] OWNER/REPO "note"` | Opens the allowlist and caller pull requests for a new repo ([Adding a repo](#adding-a-repo)) | Anyone on the team | `gh` signed in, `git`, `python3`; `admin:org` for the org secrets |
+| `scripts/remove-repo [--dry-run] [--deny "reason"] OWNER/REPO` | Opens the caller-removal and allowlist pull requests ([Removing a repo](#removing-a-repo)) | Anyone on the team | `gh` signed in, `git`, `python3` |
+| `scripts/update-trust.sh [--dry-run]` | Makes the review role trust exactly `allowed-repos.txt`, through a checked change set | The **Update review role trust** workflow; Ops by hand if the deployer isn't set up | `aws` signed in, `python3`, `AWS_REGION` |
+| `scripts/trust.py check` (and other subcommands) | Checks the lists: format, org, no wildcards or duplicates, not denied, size | CI on every pull request that touches the lists; the scripts above | `python3` (standard library only) |
+
+Run `add-repo` and `remove-repo` from a clean clone of this repo. Try `--dry-run` first: it checks everything and
+shows the changes without pushing or opening anything. Both read the lists as merged on `main`, and both return
+you to the branch you started on, even if they fail.
+
+## Limits and alternatives
+
+**Size limit.** IAM allows a 2,048-character trust policy by default, about 22 repos. `scripts/trust.py check`
+fails before that; then ask Ops to raise the account's "Role trust policy length" quota to 4,096 (about 48 repos)
+and set the repository variable `TRUST_MAX_POLICY_CHARS` to `4096` (Settings > Secrets and variables > Actions >
+Variables). Both workflows and `scripts/update-trust.sh` read it.
+
+**By hand** (if the deployer isn't set up): Ops runs `AWS_REGION=us-west-2 scripts/update-trust.sh` with their own
+credentials after the list is merged. `--dry-run` creates and checks the change set without executing it.
+
+A wildcard subject such as `repo:ets-berkeley-edu@283538/*` would avoid the list, but it would let any org repo,
+including private ones nobody has cleared, send code to Bedrock by adding a workflow. `scripts/trust.py` refuses wildcards.
 
 Public and private repos both work. This repo must stay public so private repos can call its workflow (a
 private callee would need its Actions access setting opened to the org). Private repos use Actions minutes from
@@ -85,9 +225,97 @@ the org's plan; public repos don't.
 ## Data handling
 
 PR diffs and the files Claude reads are sent to Bedrock in our AWS account. AWS doesn't use Bedrock inputs to
-train models or share them with Anthropic. Before enabling repos that handle student data (BOAC, Damien,
-Diablo), confirm this fits the data classification for that system; the review prompt also flags personal data
+train models or share them with Anthropic. Public repos need no clearance: their contents and pull requests are
+already public. Before enabling a private repo, confirm with the system's owner that sending its code to Bedrock
+fits its data classification (`scripts/add-repo --private`); the review prompt also flags personal data
 showing up in diffs.
+
+## Security
+
+This section answers the questions a security review of the allowlist deployer usually asks, including the
+limits that remain.
+
+### Who can update the review role's trust list
+
+- **One job only.** The deployer role trusts a single GitHub OIDC subject, matched exactly with no wildcard: this
+  repo's immutable subject (it includes the repo's numeric ID) plus `:environment:aws-trust`. Another repo, a
+  fork or a branch gets a different subject. A repo renamed, transferred, or deleted and recreated under the same
+  name has a new ID, and it isn't trusted.
+- **Only from `main`, after review.** The `aws-trust` environment accepts deployments from `main` only, and
+  `main` requires a reviewed pull request (stale approvals dismissed, last-push approval, enforced for admins).
+- **Only after an Ops approval.** Each run waits for a required reviewer from Ops, with self-review blocked and
+  admin bypass off. The job can't get AWS credentials until it's approved. A trust change needs a reviewed merge
+  *and* an Ops approval.
+- **Only main's current commit.** A re-run of an older run stops without changing anything, so it can't put back
+  an older list.
+
+### What the deployer role can do
+
+- Create, check, run and delete change sets on the `claude-pr-review` stack only. It has no `DeleteStack`, and
+  no access to any other stack.
+- One IAM write, `iam:UpdateAssumeRolePolicy`, on the review role only, plus reads of that role. It can't change
+  the role's permissions, touch any other role, or create or delete any AWS resource.
+- With no CloudFormation service role, CloudFormation acts with the deployer's own permissions, so a change set
+  that tries anything else fails and rolls back. In a sandbox test, the IAM policy simulator denied everything
+  beyond these permissions.
+- Sessions last at most one hour. Each is named `update-trust-<run id>`, so CloudTrail and the alerts tie every
+  change to its workflow run.
+
+### The worst case
+
+IAM can't limit what `UpdateAssumeRolePolicy` writes. Whoever controls a run could therefore make the review role
+trust anyone, or break the trust list so reviews stop. The review role itself can only invoke one Claude model on
+Bedrock and publish to its security-alert topic, so the worst case is someone else using that model at our cost.
+No other role, resource or data in the account is reachable from it. The checks in `scripts/` (no wildcards, this
+org only, exactly one change to `ReviewRole`) live in this repo, so they're defense in depth. The real controls
+are the reviewed merge, the Ops approval and the alert.
+
+### Detection
+
+[aws/claude-pr-review-trust-alert.yaml](aws/claude-pr-review-trust-alert.yaml) emails a team list on any trust or
+permission change to the review role or the deployer role. The alert covers changes by anyone, by any route
+(CloudFormation or a direct IAM call), and failed attempts too. It must be deployed in us-east-1 and needs a
+CloudTrail trail recording write management events there. Tested in a sandbox: each change alerted within about
+five minutes; with no trail, nothing alerted. EventBridge can send the same events to a SIEM or Security Hub as
+well as email.
+
+**If an alert can't be matched to an approved run:**
+
+1. Stop further changes: Ops deletes the `claude-pr-review-deployer` stack. (Removing the environment secret
+   isn't enough: the role ARN isn't really secret.)
+2. Put the trust list back: Ops runs `AWS_REGION=us-west-2 scripts/update-trust.sh` with their own credentials,
+   from a known-good `main`.
+3. Look in CloudTrail for the change and the session that made it, then check Bedrock usage in Cost Explorer
+   for the period.
+
+### Supply chain
+
+- The allowlist workflows use only `actions/checkout` and `aws-actions/configure-aws-credentials`; the review
+  workflow also uses `anthropics/claude-code-action`. Every action is pinned to a commit SHA, checkout keeps no
+  credentials, and the allowlist workflows start with no permissions and grant each job only what it needs.
+- The scripts use the Python standard library only; nothing is installed at run time.
+- This repo is public on purpose (private repos must be able to call its workflow). It holds no secrets,
+  account numbers or role ARNs; the design doesn't depend on being hidden.
+
+### Known limits
+
+- **GitHub admins can change the environment.** An org owner or repo admin can edit `aws-trust`, removing the
+  required reviewers, and then run the job. Admin bypass is off, but GitHub can't stop an admin from changing the
+  rule itself. Such a change is in GitHub's audit log, and the trust change it allows still alerts.
+- **Direct IAM calls cause drift.** The deployer holds `UpdateAssumeRolePolicy` itself (there's no CloudFormation
+  service role), so a run could call IAM directly instead of using a change set. The ceiling is the same, but the
+  stack would drift from the role. The alert fires either way, and CloudFormation drift detection shows it.
+- **Approvers don't see the AWS change before approving.** The job computes the change set only after approval.
+  Approvers check what changed on `main` since the last approved run (`allowed-repos.txt`, and `scripts/`, `aws/`
+  and `.github/`, which decide what the run does).
+- **The budget warns; it doesn't stop.** [aws/bedrock-budget.yaml](aws/bedrock-budget.yaml) emails at a threshold.
+  For a hard limit, add a Budgets action that denies the review role, or lower the account's Bedrock quota for the
+  model.
+- **The alert needs a trail it can use.** It was tested with an account trail. If the account relies on an AWS
+  Organizations trail, confirm that its events reach EventBridge in this account.
+- **People are the boundary.** Anyone who can merge to `main` and get an Ops approval can change
+  the list. Keep the approvers few, and prefer a team to one person, so approvals don't stall when someone is out
+  (a waiting run expires after 30 days).
 
 ## Cost controls
 
