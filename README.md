@@ -80,6 +80,9 @@ the org's plan; public repos don't.
   input prints it for debugging, and only takes effect on private repos.
 - Claude can read the checkout and the PR, and comment. It can't push, run arbitrary commands, or reach other AWS
   services.
+- A PR can't instruct its own review. Claude's instructions and settings (`CLAUDE.md`, `AGENTS.md`, `.claude/`,
+  `.mcp.json`) come from the base branch: claude-code-action restores the root ones, and the workflow removes any
+  the PR adds or changes in subdirectories. Claude reviews those changes in the diff like any other code.
 - Bounded by `--max-turns 30`, a 20-minute job timeout, and cancel-on-new-push.
 
 ## Data handling
