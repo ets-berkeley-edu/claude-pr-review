@@ -248,6 +248,10 @@ the org's plan; public repos don't.
   so an approval never carries over to new code. The job confirms that someone other than the PR author approved,
   so an environment left without reviewers fails instead of passing. This rests on Claude's severity judgment: a
   missed finding means no sign-off.
+
+  **To sign off** (RTL Ops): approving the pull request itself (Review changes > Approve) does **not** count. On the
+  pull request, click **Details** next to **review / security-signoff** (or open the run from the Actions tab), then
+  **Review deployments**, tick **security-signoff**, and **Approve and deploy**. **Reject** fails the check.
 - Claude's transcript stays out of the job log (Actions logs of public repos are public). The `show-full-output`
   input prints it for debugging, and only takes effect on private repos.
 - Claude can read the checkout and the PR, and comment. It can't push, run arbitrary commands, or reach other AWS
