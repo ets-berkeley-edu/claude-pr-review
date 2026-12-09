@@ -19,6 +19,7 @@ jobs:
       contents: read
       pull-requests: write
       id-token: write
+      actions: read # the security-signoff job checks who approved it
     uses: ets-berkeley-edu/claude-pr-review/.github/workflows/claude-review.yml@<SHA> # vX.Y.Z
     secrets:
       aws-role-arn: ${{ secrets.CLAUDE_REVIEW_AWS_ROLE_ARN }}
