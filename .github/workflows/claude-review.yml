@@ -150,13 +150,20 @@ jobs:
 
       # Sends private_findings (public repos only; see the prompt) to the SNS topic and fails the check. The
       # findings go only to SNS: never echo them, because Actions logs of public repos are public.
+      # Read them from the action's execution file, not from steps.claude.outputs.structured_output: Actions prints
+      # every env value of a step at the top of its log, so passing the findings through env: would publish them.
       - name: Report security findings privately
         if: success() && !github.event.repository.private
         env:
-          FINDINGS: ${{ steps.claude.outputs.structured_output }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           TOPIC_ARN: ${{ secrets.security-alert-topic-arn }}
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
+          if [ -z "$EXECUTION_FILE" ] || [ ! -f "$EXECUTION_FILE" ]; then
+            echo "::error::Can't read the review's result (no execution file), so possible security findings outside this PR's changes couldn't be checked."
+            exit 1
+          fi
+          FINDINGS=$(jq -c '[.[] | select(.type == "result")] | last | .structured_output // empty' "$EXECUTION_FILE")
           [ -n "$FINDINGS" ] || exit 0
           count=$(jq '(.private_findings // []) | length' <<<"$FINDINGS")
           if [ "$count" -eq 0 ]; then exit 0; fi
