@@ -158,7 +158,7 @@ Then, in the repo's settings (a repo admin), so a security finding blocks mergin
 - **Ruleset on `main`:** add the required status checks `review / review` and `review / security-signoff`
   (source: GitHub Actions). Both report on every pull request: skipped jobs count as passing.
 - **CODEOWNERS:** add `/.github/ @ets-berkeley-edu/rtl-ops` and turn on **Require review from Code Owners**
-  in the ruleset. A pull request runs the caller workflow from its own branch, so without this a PR could edit the
+  in the ruleset. The team needs **write** access to the repo: GitHub ignores a code owner without it, silently. A pull request runs the caller workflow from its own branch, so without this a PR could edit the
   caller to drop the sign-off, or add a job with the same check name.
 
 Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
