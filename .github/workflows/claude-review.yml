@@ -7,6 +7,9 @@
 # - Triggered by pull_request only, never pull_request_target. Fork PRs are skipped: GitHub gives them no OIDC
 #   token or secrets, and PR code never runs with write access.
 # - Claude can only read the checkout, read the PR and post comments. It can't run other commands or push.
+# - A critical or high security finding needs a person's sign-off before the PR can merge: the security-signoff job
+#   runs only then, in the caller repo's security-signoff environment (required reviewers: the RTL Ops team). The
+#   repo's ruleset requires both jobs' checks; see the README, Adding a repo.
 name: Claude PR review (reusable)
 
 on:
@@ -60,6 +63,9 @@ jobs:
       contents: read
       pull-requests: write
       id-token: write
+    outputs:
+      # "true" when a critical or high security finding needs a sign-off (see security-signoff). Counts only.
+      signoff: ${{ steps.findings.outputs.signoff }}
     # Claude Code also calls default Sonnet and Haiku models for background tasks, which the one-model role
     # denies. Point them at the input model. This must be job-level env: claude-code-action copies these from the
     # env context, which a step-level env doesn't reach.
@@ -112,7 +118,7 @@ jobs:
             --model ${{ inputs.model }}
             --max-turns ${{ inputs.max-turns }}
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Read,Glob,Grep"
-            --json-schema '{"type":"object","properties":{"private_findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"severity":{"type":"string","enum":["critical","high"]},"summary":{"type":"string"},"fix":{"type":"string"}},"required":["file","severity","summary","fix"]}}},"required":["private_findings"]}'
+            --json-schema '{"type":"object","properties":{"private_findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"severity":{"type":"string","enum":["critical","high"]},"summary":{"type":"string"},"fix":{"type":"string"}},"required":["file","severity","summary","fix"]}},"serious_findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"severity":{"type":"string","enum":["critical","high"]}},"required":["file","severity"]}}},"required":["private_findings","serious_findings"]}'
           # Only the PR number, repo name and visibility are interpolated, never the PR's title or body.
           prompt: |
             You are reviewing pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
@@ -146,14 +152,21 @@ jobs:
 
             ${{ github.event.repository.private && 'Your structured output must have an empty private_findings list: in this private repository, report everything as comments.' || 'This repository is public, so everyone can read your comments. If you find a critical or high severity security vulnerability in code this PR does not add or change (code already merged, possibly deployed), do not mention it in any comment, even indirectly. Put it in private_findings in your structured output instead (file, line, severity, summary, fix); a later step sends it to the maintainers privately. Then post one PR comment with `gh pr comment` saying only: "The review found a possible security issue outside this PR''s changes. The maintainers have been notified privately." Problems in lines this PR adds or changes are already public in the diff: comment on them inline as usual. Leave private_findings empty when there is nothing of that kind.' }}
 
+            In your structured output, list in serious_findings every finding of critical or high severity in
+            categories 2 to 5 (security, secrets, personal data, logging of them) that you posted as an inline
+            comment: file, line and severity only. A person must sign off on those before this PR can merge, so
+            don't leave one out, and don't list lower-severity findings or correctness bugs. Leave it empty when
+            there are none. Don't list private_findings there again.
+
             ${{ inputs.extra-instructions }}
 
-      # Sends private_findings (public repos only; see the prompt) to the SNS topic and fails the check. The
-      # findings go only to SNS: never echo them, because Actions logs of public repos are public.
+      # Sends private_findings (public repos; see the prompt) to the SNS topic, and sets the signoff output when
+      # there is any private or serious finding. The findings go only to SNS: never echo them, because Actions logs
+      # of public repos are public. Only counts reach the log, the step summary and the job output.
       # Read them from the action's execution file, not from steps.claude.outputs.structured_output: Actions prints
       # every env value of a step at the top of its log, so passing the findings through env: would publish them.
-      - name: Report security findings privately
-        if: success() && !github.event.repository.private
+      - name: Check for security findings
+        id: findings
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           TOPIC_ARN: ${{ secrets.security-alert-topic-arn }}
@@ -164,22 +177,65 @@ jobs:
             exit 1
           fi
           FINDINGS=$(jq -c '[.[] | select(.type == "result")] | last | .structured_output // empty' "$EXECUTION_FILE")
-          [ -n "$FINDINGS" ] || exit 0
-          count=$(jq '(.private_findings // []) | length' <<<"$FINDINGS")
-          if [ "$count" -eq 0 ]; then exit 0; fi
-          if [ -z "$TOPIC_ARN" ]; then
-            echo "::error::The review found $count possible security issue(s) outside this PR's changes, but no security-alert-topic-arn secret is set, so nobody was told. Set it, then re-run this job."
+          if [ -z "$FINDINGS" ]; then
+            echo "::error::The review returned no structured output, so security findings couldn't be checked. Re-run this job."
             exit 1
           fi
-          region=$(cut -d: -f4 <<<"$TOPIC_ARN")
-          msg="$RUNNER_TEMP/claude-security-alert.txt"
-          jq -r --arg pr "$PR_URL" '
-            "Claude PR review found possible security issues in code outside this pull request:\n\($pr)\n",
-            (.private_findings[] | "[\(.severity)] \(.file):\(.line // "?")\n\(.summary)\nFix: \(.fix)\n")
-          ' <<<"$FINDINGS" > "$msg"
-          aws sns publish --region "$region" --topic-arn "$TOPIC_ARN" \
-            --subject "Claude review: possible security issue in ${GITHUB_REPOSITORY}" \
-            --message "file://$msg" >/dev/null
-          rm -f "$msg"
-          echo "::error::The review found $count possible security issue(s) outside this PR's changes. Details were sent privately to the maintainers."
-          exit 1
+          private=$(jq '(.private_findings // []) | length' <<<"$FINDINGS")
+          serious=$(jq '(.serious_findings // []) | length' <<<"$FINDINGS")
+          if [ "$private" -gt 0 ]; then
+            if [ -z "$TOPIC_ARN" ]; then
+              echo "::error::The review found $private possible security issue(s) outside this PR's changes, but no security-alert-topic-arn secret is set, so nobody was told. Set it, then re-run this job."
+              exit 1
+            fi
+            region=$(cut -d: -f4 <<<"$TOPIC_ARN")
+            msg="$RUNNER_TEMP/claude-security-alert.txt"
+            jq -r --arg pr "$PR_URL" '
+              "Claude PR review found possible security issues in code outside this pull request:\n\($pr)\n",
+              (.private_findings[] | "[\(.severity)] \(.file):\(.line // "?")\n\(.summary)\nFix: \(.fix)\n")
+            ' <<<"$FINDINGS" > "$msg"
+            aws sns publish --region "$region" --topic-arn "$TOPIC_ARN" \
+              --subject "Claude review: possible security issue in ${GITHUB_REPOSITORY}" \
+              --message "file://$msg" >/dev/null
+            rm -f "$msg"
+            echo "::warning::The review found $private possible security issue(s) outside this PR's changes. Details were sent privately to the maintainers."
+          fi
+          if [ "$serious" -gt 0 ]; then
+            echo "::warning::The review found $serious critical or high security issue(s) in this PR's changes; see its inline comments."
+          fi
+          if [ $((private + serious)) -gt 0 ]; then
+            echo "signoff=true" >> "$GITHUB_OUTPUT"
+            echo "Security sign-off needed: $serious finding(s) in this PR's changes (inline comments), $private outside them (sent privately). The security-signoff job waits for an approval." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "signoff=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Waits for a person to approve, through the caller repo's security-signoff environment, whenever the review found
+  # a critical or high security issue. Skipped otherwise, and a skipped job passes a required check. It doesn't sign
+  # in to AWS, so the review role's trust (subject ...:pull_request) is unchanged.
+  security-signoff:
+    needs: review
+    if: needs.review.outputs.signoff == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: security-signoff
+    permissions:
+      actions: read
+    steps:
+      # Fails closed: if the environment has no required reviewers (GitHub creates a missing environment without
+      # any), the job starts without an approval, finds none here, and fails.
+      - name: Check that someone other than the PR author approved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          approvers=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/approvals" --jq \
+            '[.[] | select(.state == "approved" and any(.environments[]; .name == "security-signoff")) | .user.login] | unique | .[]')
+          approvers=$(grep -vxF -- "$AUTHOR" <<<"$approvers" || true)
+          if [ -z "$approvers" ]; then
+            echo "::error::No approval of the security-signoff environment by someone other than the PR author. Give the environment required reviewers (the RTL Ops team) with Prevent self-review on, then re-run this job."
+            exit 1
+          fi
+          echo "Security sign-off approved by: $(tr '\n' ' ' <<<"$approvers")"

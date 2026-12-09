@@ -149,6 +149,18 @@ doesn't look up visibility, so a private repo added to `allowed-repos.txt` by ha
 4. Adds the repo to both org secrets' selected repositories, if your token has `admin:org`; otherwise it tells you
    what an org owner has to do.
 
+Then, in the repo's settings (a repo admin), so a security finding blocks merging until RTL Ops signs off:
+
+- **Environment `security-signoff`:** Settings > Environments > New environment. Required reviewers: the RTL Ops
+  team; check **Prevent self-review**; uncheck **Allow administrators to bypass configured protection rules**. No
+  secrets. Create it before the caller workflow merges: GitHub creates a missing environment with no reviewers (the
+  job then fails rather than passes, but every security finding would need a re-run).
+- **Ruleset on `main`:** add the required status checks `review / review` and `review / security-signoff`
+  (source: GitHub Actions). Both report on every pull request: skipped jobs count as passing.
+- **CODEOWNERS:** add `/.github/ @ets-berkeley-edu/rtl-ops` and turn on **Require review from Code Owners**
+  in the ruleset. A pull request runs the caller workflow from its own branch, so without this a PR could edit the
+  caller to drop the sign-off, or add a job with the same check name.
+
 Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
 
 ## Removing a repo
@@ -225,9 +237,17 @@ the org's plan; public repos don't.
   step-by-step exploitation.
 - **Security issues outside the PR on public repos.** Comments on a public repo are public, and a flaw Claude notices
   in code the PR doesn't change may already be deployed. For critical or high severity issues of that kind,
-  Claude posts only "possible security issue outside this PR's changes; maintainers notified privately", the
-  details go by email through the SNS topic, and the check fails. Problems in lines the PR adds or changes are
-  already public in the diff, so they get normal inline comments. Private repos get inline comments for everything.
+  Claude posts only "possible security issue outside this PR's changes; maintainers notified privately", and the
+  details go by email through the SNS topic. Problems in lines the PR adds or changes are already public in the
+  diff, so they get normal inline comments. Private repos get inline comments for everything.
+- **A security issue needs a sign-off before merging.** When the review finds any critical or high severity security,
+  secrets or personal-data issue (inline, or sent privately as above), the **security-signoff** job runs and waits
+  for an approval in the repo's `security-signoff` environment, whose required reviewer is the RTL Ops team. The
+  approver reads the inline comments or the alert email, then approves (the PR can merge) or rejects (the check
+  fails). Without such a finding the job is skipped, which passes a required check. A new push starts a new review,
+  so an approval never carries over to new code. The job confirms that someone other than the PR author approved,
+  so an environment left without reviewers fails instead of passing. This rests on Claude's severity judgment: a
+  missed finding means no sign-off.
 - Claude's transcript stays out of the job log (Actions logs of public repos are public). The `show-full-output`
   input prints it for debugging, and only takes effect on private repos.
 - Claude can read the checkout and the PR, and comment. It can't push, run arbitrary commands, or reach other AWS
