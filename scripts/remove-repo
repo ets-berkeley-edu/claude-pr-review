@@ -116,7 +116,7 @@ $listed || echo "$repo isn't in allowed-repos.txt on main; no allowlist change."
 if $dry_run; then
   echo "Dry run. Would:"
   if $has_caller && [[ "$archived" != "true" ]]; then
-    "$here/require-signoff" --remove --dry-run "$repo" | sed '1d;s/^/  /'
+    "$here/require-signoff" --remove --dry-run "$repo" | sed '1d;/^Dry run: nothing changed/d;s/^Would t/t/;s/^/  /'
     echo "  open a pull request in $repo deleting $workflow"
   fi
   $has_caller && [[ "$archived" == "true" ]] && echo "  skip the caller pull request: $repo is archived"
