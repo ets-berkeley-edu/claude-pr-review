@@ -144,22 +144,33 @@ doesn't look up visibility, so a private repo added to `allowed-repos.txt` by ha
    policy still fits IAM's size limit).
 2. Opens a pull request here adding the repo to [allowed-repos.txt](allowed-repos.txt). Once it's reviewed and
    merged, **Update review role trust** updates the role. Nobody touches AWS.
-3. Opens a pull request in the repo adding `.github/workflows/claude-review.yml`, pinned to this repo's `main`
-   (`--sha` to pin another commit). Merge it after step 2's run has passed.
-4. Adds the repo to both org secrets' selected repositories, if your token has `admin:org`; otherwise it tells you
+3. Creates the repo's `security-signoff` environment, unless it exists: required reviewers the RTL Ops team,
+   **Prevent self-review** on, administrators can't bypass, no secrets. It does this before the caller exists,
+   because GitHub would create a missing environment with no reviewers. This needs repo admin; otherwise it
+   prints the steps for a repo admin.
+4. Opens a pull request in the repo adding `.github/workflows/claude-review.yml`, pinned to this repo's `main`
+   (`--sha` to pin another commit), and adding `/.github/ @ets-berkeley-edu/rtl-ops` to the end of its CODEOWNERS
+   (`.github/CODEOWNERS` if it has none). Merge it after step 2's run has passed.
+5. Adds the repo to both org secrets' selected repositories, if your token has `admin:org`; otherwise it tells you
    what an org owner has to do.
 
-Then, in the repo's settings (a repo admin), so a security finding blocks merging until RTL Ops signs off:
+It refuses a repo the RTL Ops team can't **write** to, and prints the command to grant it: GitHub silently
+ignores a code owner without write access. A pull request runs the caller workflow from its own branch, so
+without the code-owner review a PR could edit the caller to drop the sign-off, or add a job with the same check
+name.
 
-- **Environment `security-signoff`:** Settings > Environments > New environment. Required reviewers: the RTL Ops
-  team; check **Prevent self-review**; uncheck **Allow administrators to bypass configured protection rules**. No
-  secrets. Create it before the caller workflow merges: GitHub creates a missing environment with no reviewers (the
-  job then fails rather than passes, but every security finding would need a re-run).
-- **Ruleset on `main`:** add the required status checks `review / review` and `review / security-signoff`
-  (source: GitHub Actions). Both report on every pull request: skipped jobs count as passing.
-- **CODEOWNERS:** add `/.github/ @ets-berkeley-edu/rtl-ops` and turn on **Require review from Code Owners**
-  in the ruleset. A pull request runs the caller workflow from its own branch, so without this a PR could edit the
-  caller to drop the sign-off, or add a job with the same check name.
+Then, once the caller pull request is merged, a repo admin runs:
+
+```bash
+scripts/require-signoff ets-berkeley-edu/REPO
+```
+
+It checks the repo is ready (the caller on the default branch pins a commit with the `security-signoff` job and
+grants `actions: read`; the environment has required reviewers), then makes the default branch require the checks
+`review / review` and `review / security-signoff` (source: GitHub Actions) and a review from code owners. If the
+repo's rulesets already require all three, it changes nothing; otherwise it creates or updates its own ruleset,
+"Claude PR review". Both checks report on every pull request: skipped jobs count as passing. Open pull requests
+report `security-signoff` only after the default branch is merged into them. `--dry-run` shows what it would do.
 
 Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
 
@@ -175,9 +186,13 @@ scripts/remove-repo ets-berkeley-edu/REPO
 
 The script:
 
-1. Opens a pull request in the repo deleting `.github/workflows/claude-review.yml`. **Merge it first**: if the repo
-   came off the AWS role while the workflow was still there, its pull requests would get a failing review check.
-   An archived or deleted repo gets no pull request.
+1. Runs `scripts/require-signoff --remove`, so the default branch stops requiring the review checks (it deletes
+   the "Claude PR review" ruleset and takes the two checks out of any other ruleset; code-owner review stays).
+   Otherwise every pull request, the next one included, would wait for checks nothing reports. Needs repo admin.
+   Then it opens a pull request in the repo deleting `.github/workflows/claude-review.yml`. **Merge it first**: if
+   the repo came off the AWS role while the workflow was still there, its pull requests would get a failing review
+   check. An archived or deleted repo gets neither. The `security-signoff` environment and the CODEOWNERS line stay;
+   they're harmless.
 2. Opens a pull request here removing the repo, and the comment above it, from `allowed-repos.txt`. Once it's
    reviewed and merged, **Update review role trust** takes the repo off the role.
 3. Ends by printing the last step: once both are merged, take the repo off both org secrets' selected
@@ -203,8 +218,9 @@ Every script prints its usage with `--help`.
 
 | Script | What it does | Who runs it | Needs |
 | - | - | - | - |
-| `scripts/add-repo [--dry-run] [--private] [--sha SHA] OWNER/REPO "note"` | Opens the allowlist and caller pull requests for a new repo ([Adding a repo](#adding-a-repo)) | Anyone on the team | `gh` signed in, `git`, `python3`; `admin:org` for the org secrets |
-| `scripts/remove-repo [--dry-run] [--deny "reason"] OWNER/REPO` | Opens the caller-removal and allowlist pull requests ([Removing a repo](#removing-a-repo)) | Anyone on the team | `gh` signed in, `git`, `python3` |
+| `scripts/add-repo [--dry-run] [--private] [--sha SHA] OWNER/REPO "note"` | Opens the allowlist and caller pull requests for a new repo, and creates its sign-off environment ([Adding a repo](#adding-a-repo)) | Anyone on the team | `gh` signed in, `git`, `python3`; repo admin for the environment; `admin:org` for the org secrets |
+| `scripts/require-signoff [--dry-run] [--remove] OWNER/REPO` | Requires the review checks and code-owner review on the default branch, after the caller is merged; `--remove` undoes it ([Adding a repo](#adding-a-repo)) | A repo admin | `gh` signed in, `git`, `python3` |
+| `scripts/remove-repo [--dry-run] [--deny "reason"] OWNER/REPO` | Opens the caller-removal and allowlist pull requests ([Removing a repo](#removing-a-repo)) | Anyone on the team | `gh` signed in, `git`, `python3`; repo admin for the rulesets |
 | `scripts/update-trust.sh [--dry-run]` | Makes the review role trust exactly `allowed-repos.txt`, through a checked change set | The **Update review role trust** workflow; Ops by hand if the deployer isn't set up | `aws` signed in, `python3`, `AWS_REGION` |
 | `scripts/trust.py check` (and other subcommands) | Checks the lists: format, org, no wildcards or duplicates, not denied, size | CI on every pull request that touches the lists; the scripts above | `python3` (standard library only) |
 
