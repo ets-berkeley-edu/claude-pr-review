@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Make a repo's default branch require the Claude review and its security sign-off. Run from a clone of
+# ets-berkeley-edu/claude-pr-review, after the repo's caller pull request (from scripts/add-repo) is merged:
+#
+#   scripts/require-signoff [--dry-run] [--remove] OWNER/REPO
+#
+# It requires the checks "review / review" and "review / security-signoff" (from GitHub Actions) and a review from
+# code owners, so a security finding blocks merging until RTL Ops signs off, and changes under .github/ need their
+# review. If the repo's rulesets already require all three, it changes nothing. Otherwise it creates or updates a
+# ruleset of its own, "Claude PR review", on the default branch; it doesn't edit other rulesets.
+#
+# It refuses until the repo is ready, because a required check that never reports blocks every pull request:
+#   - the caller on the default branch pins a claude-pr-review commit that has the security-signoff job, and
+#     grants actions: read;
+#   - the security-signoff environment exists and has required reviewers.
+#
+# --remove undoes it, and must run BEFORE the caller is deleted (scripts/remove-repo says so): it deletes the
+# "Claude PR review" ruleset, and takes the two checks out of any other ruleset that requires them (code-owner
+# review stays there). Otherwise every pull request would wait for checks that nothing reports.
+#
+# --dry-run checks everything and shows what it would change. Needs: gh (signed in, repo admin), git, python3.
+set -euo pipefail
+
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit "${1:-2}"; }
+
+dry_run=false
+remove=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) dry_run=true; shift ;;
+    --remove) remove=true; shift ;;
+    -h|--help) usage 0 ;;
+    -*) echo "unknown option: $1" >&2; usage ;;
+    *) break ;;
+  esac
+done
+[[ $# -eq 1 ]] || usage
+repo="$1"
+[[ "$repo" =~ ^ets-berkeley-edu/[A-Za-z0-9._-]+$ ]] || { echo "error: expected ets-berkeley-edu/<name>" >&2; exit 2; }
+
+root="$(git rev-parse --show-toplevel)"
+self="ets-berkeley-edu/claude-pr-review"
+[[ "$(git -C "$root" remote get-url origin)" == *"$self"* ]] || { echo "error: run this in a clone of $self" >&2; exit 2; }
+ruleset_name="Claude PR review"
+checks=("review / review" "review / security-signoff")
+actions_app=15368 # the GitHub Actions app, the source of both checks
+
+# Python helpers (functions, so bash 3.2 parses their heredocs).
+drop_checks() {
+  python3 - "$@" <<'PY'
+import json, sys
+rs, drop = json.loads(sys.argv[1]), set(sys.argv[2:])
+hit = False
+rules = []
+for r in rs.get("rules", []):
+    if r["type"] == "required_status_checks":
+        p = r["parameters"]
+        keep = [c for c in p["required_status_checks"] if c["context"] not in drop]
+        hit |= len(keep) != len(p["required_status_checks"])
+        if not keep:
+            continue  # a required_status_checks rule can't be empty
+        p["required_status_checks"] = keep
+    rules.append(r)
+if hit:
+    print(json.dumps({k: rs[k] for k in ("name", "target", "enforcement", "conditions", "bypass_actors") if k in rs}
+                     | {"rules": rules}))
+PY
+}
+
+missing_rules() {
+  python3 - "$@" <<'PY'
+import json, sys
+rules, want = json.loads(sys.argv[1]), sys.argv[2:]
+have = {c["context"] for r in rules if r["type"] == "required_status_checks" for c in r["parameters"]["required_status_checks"]}
+miss = [c for c in want if c not in have]
+if not any(r["type"] == "pull_request" and r["parameters"].get("require_code_owner_review") for r in rules):
+    miss.append("code-owner review")
+print("; ".join(miss))
+PY
+}
+
+ruleset_body() {
+  python3 - "$@" <<'PY'
+import json, sys
+name, app, checks = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+print(json.dumps({
+    "name": name, "target": "branch", "enforcement": "active", "bypass_actors": [],
+    "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+    "rules": [
+        {"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": False,
+            "required_status_checks": [{"context": c, "integration_id": app} for c in checks]}},
+        {"type": "pull_request", "parameters": {
+            "required_approving_review_count": 0, "require_code_owner_review": True,
+            "dismiss_stale_reviews_on_push": False, "require_last_push_approval": False,
+            "required_review_thread_resolution": False}},
+    ]}))
+PY
+}
+
+echo "== $repo"
+branch="$(gh api "repos/$repo" --jq .default_branch)"
+rulesets="$(gh api "repos/$repo/rulesets?includes_parents=false" --paginate --jq '.[] | "\(.id)\t\(.name)"')"
+own_id="$(awk -F'\t' -v n="$ruleset_name" '$2 == n { print $1 }' <<<"$rulesets")"
+
+if $remove; then
+  changed=false
+  if [[ -n "$own_id" ]]; then
+    if $dry_run; then echo "Would delete ruleset \"$ruleset_name\" ($own_id)."
+    else gh api -X DELETE "repos/$repo/rulesets/$own_id" >/dev/null; echo "Deleted ruleset \"$ruleset_name\" ($own_id)."; fi
+    changed=true
+  fi
+  # Other rulesets that require the checks (as set up by hand before this script): take out just the two checks.
+  while IFS=$'\t' read -r id name; do
+    [[ -n "$id" && "$id" != "$own_id" ]] || continue
+    body="$(gh api "repos/$repo/rulesets/$id")"
+    new="$(drop_checks "$body" "${checks[@]}")"
+    [[ -n "$new" ]] || continue
+    if $dry_run; then echo "Would take the two review checks out of ruleset \"$name\" ($id)."
+    else gh api -X PUT "repos/$repo/rulesets/$id" --input - >/dev/null <<<"$new"; echo "Took the two review checks out of ruleset \"$name\" ($id)."; fi
+    changed=true
+  done <<<"$rulesets"
+  $changed || echo "No ruleset requires the review checks; nothing to do."
+  $dry_run && echo "Dry run: nothing changed."
+  exit 0
+fi
+
+# Ready? The caller on the default branch.
+caller="$(gh api "repos/$repo/contents/.github/workflows/claude-review.yml?ref=$branch" --jq .content 2>/dev/null | base64 -d 2>/dev/null)" || caller=""
+[[ -n "$caller" ]] || { echo "error: $repo's $branch has no .github/workflows/claude-review.yml. Merge its caller pull request first." >&2; exit 1; }
+pin="$(grep -oE "$self/\.github/workflows/claude-review\.yml@[0-9a-f]{40}" <<<"$caller" | head -1 | sed 's/.*@//' || true)"
+[[ -n "$pin" ]] || { echo "error: the caller doesn't pin $self's workflow to a full commit SHA." >&2; exit 1; }
+git -C "$root" fetch -q origin main
+if ! git -C "$root" cat-file -e "$pin^{commit}" 2>/dev/null; then
+  echo "error: the caller's pin $pin isn't a commit in this clone (git fetch origin, or check the pin)." >&2; exit 1
+fi
+git -C "$root" show "$pin:.github/workflows/claude-review.yml" | grep -q '^  security-signoff:' ||
+  { echo "error: the caller pins ${pin:0:7}, which has no security-signoff job. Repin it to a newer commit first." >&2; exit 1; }
+grep -qE '^[[:space:]]+actions:[[:space:]]*read' <<<"$caller" ||
+  { echo "error: the caller doesn't grant actions: read, which the security-signoff job needs. Add it first." >&2; exit 1; }
+echo "Caller: pinned to ${pin:0:7}, grants actions: read."
+
+# Ready? The environment.
+reviewers="$(gh api "repos/$repo/environments/security-signoff" \
+  --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer | (.slug // .login)] | join(",")' 2>/dev/null)" ||
+  { echo "error: $repo has no security-signoff environment. Create it (scripts/add-repo does, or see the README)." >&2; exit 1; }
+[[ -n "$reviewers" ]] || { echo "error: the security-signoff environment has no required reviewers. Add the RTL Ops team." >&2; exit 1; }
+echo "Environment security-signoff: required reviewers $reviewers."
+
+# Already required, by any ruleset?
+effective="$(gh api "repos/$repo/rules/branches/$branch" --paginate)"
+missing="$(missing_rules "$effective" "${checks[@]}")"
+if [[ -z "$missing" ]]; then
+  echo "$branch already requires both review checks and code-owner review. Nothing to do."
+  exit 0
+fi
+echo "Not yet required on $branch: $missing"
+
+body="$(ruleset_body "$ruleset_name" "$actions_app" "${checks[@]}")"
+if $dry_run; then
+  echo "Dry run. Would $([[ -n "$own_id" ]] && echo "update ruleset \"$ruleset_name\" ($own_id)" || echo "create ruleset \"$ruleset_name\"") on $branch, requiring: ${checks[*]/#/\"}\" and code-owner review."
+  exit 0
+fi
+if [[ -n "$own_id" ]]; then
+  gh api -X PUT "repos/$repo/rulesets/$own_id" --input - >/dev/null <<<"$body"
+  echo "Updated ruleset \"$ruleset_name\" ($own_id)."
+else
+  id="$(gh api -X POST "repos/$repo/rulesets" --input - --jq .id <<<"$body")"
+  echo "Created ruleset \"$ruleset_name\" ($id)."
+fi
+echo "Open pull requests report security-signoff only after $branch is merged into them (Dependabot: @dependabot rebase)."

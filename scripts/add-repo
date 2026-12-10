@@ -12,10 +12,18 @@
 #      and checks it against allowed-repos.txt's rules.
 #   2. Opens a pull request here adding the repo to allowed-repos.txt. Merging it updates the AWS role (workflow
 #      update-trust); nobody needs to touch AWS.
-#   3. Opens a pull request in the repo adding .github/workflows/claude-review.yml, pinned to SHA (default: this
-#      repo's main). Merge it after step 2's pull request is merged and its update-trust run has passed.
-#   4. Tries to add the repo to the org secrets' selected repositories. This needs a token with admin:org; if it
+#   3. Creates the repo's security-signoff environment (required reviewers: the RTL Ops team, prevent self-review,
+#      no admin bypass), unless it exists. Needs repo admin; if it can't, it prints what a repo admin has to do.
+#   4. Opens a pull request in the repo adding .github/workflows/claude-review.yml, pinned to SHA (default: this
+#      repo's main), and "/.github/ @ets-berkeley-edu/rtl-ops" to its CODEOWNERS (creating .github/CODEOWNERS if it
+#      has none). Merge it after step 2's pull request is merged and its update-trust run has passed.
+#   5. Tries to add the repo to the org secrets' selected repositories. This needs a token with admin:org; if it
 #      can't, it prints what an org owner has to do.
+#   Last, once the caller is merged, run scripts/require-signoff OWNER/REPO: it makes the default branch require
+#   the review checks and code-owner review. (Not done here: required checks before the caller exists would block
+#   every pull request.)
+#
+# It refuses a repo the RTL Ops team can't write to: GitHub silently ignores a code owner without write access.
 #
 # --dry-run does steps 1 and the checks, and shows what it would change, without pushing or opening anything.
 # Needs: gh (signed in), git, python3.
@@ -49,6 +57,9 @@ here="$root/scripts"
 list="$root/allowed-repos.txt"
 secrets=(CLAUDE_REVIEW_AWS_ROLE_ARN CLAUDE_REVIEW_SECURITY_TOPIC_ARN)
 self="ets-berkeley-edu/claude-pr-review"
+ops_team="rtl-ops"
+owners_line="/.github/ @ets-berkeley-edu/$ops_team"
+env_name="security-signoff"
 
 [[ "$(git -C "$root" remote get-url origin)" == *"$self"* ]] || { echo "error: run this in a clone of $self" >&2; exit 2; }
 [[ -z "$(git -C "$root" status --porcelain)" ]] || { echo "error: commit or stash your changes first" >&2; exit 2; }
@@ -83,6 +94,44 @@ if [[ "$visibility" != "public" ]]; then
 fi
 kind="$([[ "$visibility" == "public" ]] && echo "" || echo "[$visibility repo] ")"
 
+# The RTL Ops team must be able to write to the repo, or GitHub ignores it as a code owner.
+ops_role="$(gh api "orgs/ets-berkeley-edu/teams/$ops_team/repos/$repo" --jq .role_name 2>/dev/null || true)"
+case "$ops_role" in
+  write|maintain|admin) echo "Team $ops_team: $ops_role access." ;;
+  *) echo "error: team $ops_team has ${ops_role:-no} access to $repo; it needs write, or GitHub ignores it as a code owner." >&2
+     echo "  A repo admin can grant it: gh api -X PUT orgs/ets-berkeley-edu/teams/$ops_team/repos/$repo -f permission=push" >&2
+     exit 1 ;;
+esac
+
+# The sign-off environment: does it exist, with reviewers?
+env_reviewers="$(gh api "repos/$repo/environments/$env_name" \
+  --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer | (.slug // .login)] | join(",")' \
+  2>/dev/null)" && env_exists=true || { env_exists=false; env_reviewers=""; }
+if $env_exists; then
+  echo "Environment $env_name: exists, required reviewers: ${env_reviewers:-none}."
+  [[ -n "$env_reviewers" ]] || echo "  warning: it has no required reviewers; add the $ops_team team before merging the caller."
+fi
+
+# CODEOWNERS: GitHub reads the first of these that exists.
+owners_path=".github/CODEOWNERS" owners_sha="" owners_old=""
+for f in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
+  if owners_sha="$(gh api "repos/$repo/contents/$f?ref=$default_branch" --jq .sha 2>/dev/null)"; then
+    owners_path="$f"
+    owners_old="$(gh api "repos/$repo/contents/$f?ref=$default_branch" --jq .content | base64 -d)"
+    break
+  fi
+  owners_sha=""
+done
+if grep -qxF "$owners_line" <<<"$owners_old"; then
+  owners_new=""
+  echo "CODEOWNERS ($owners_path): already has $owners_line"
+else
+  # Appended last, so it wins over earlier patterns that match .github/.
+  owners_new="$owners_old${owners_old:+$'\n'}# Changes to workflows (including the Claude PR review caller and its security sign-off) need a review
+# from RTL Ops: a pull request runs workflows from its own branch, so it could otherwise drop the sign-off.
+$owners_line"
+fi
+
 sha="${sha:-$(git -C "$root" rev-parse origin/main)}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "error: --sha must be a full 40-character commit SHA" >&2; exit 2; }
 git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null || { echo "error: $sha isn't a commit in this clone" >&2; exit 2; }
@@ -103,7 +152,12 @@ grep -q "@$sha" "$caller" || { echo "error: couldn't pin the caller workflow" >&
 if $dry_run; then
   python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt" --denied "$tmp/denied-repos.txt"
   echo "Dry run. Would add to allowed-repos.txt:"; printf '%s\n' "$entry" | sed 's/^/  /'
+  $env_exists || echo "Would create environment $env_name in $repo: required reviewers team $ops_team, prevent self-review, no admin bypass."
   echo "Would open a pull request in $repo adding .github/workflows/claude-review.yml:"; sed 's/^/  /' "$caller"
+  if [[ -n "$owners_new" ]]; then
+    echo "and $([[ -n "$owners_sha" ]] && echo "changing" || echo "adding") $owners_path to:"; sed 's/^/  /' <<<"$owners_new"
+  fi
+  echo "Then, after the caller is merged: scripts/require-signoff $repo"
   exit 0
 fi
 
@@ -123,7 +177,20 @@ Merge the caller pull request in \`$repo\` only after this one's update-trust ru
 git -C "$root" switch -q "$start_branch"
 echo "Allowlist pull request: $allow_pr"
 
-# 2. The caller workflow pull request in the repo, through the API (no clone needed).
+# 2. The sign-off environment, before the caller exists: GitHub would create a missing one with no reviewers.
+env_todo=""
+if ! $env_exists; then
+  team_id="$(gh api "orgs/ets-berkeley-edu/teams/$ops_team" --jq .id)"
+  if gh api -X PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<<"{\"prevent_self_review\": true,
+       \"can_admins_bypass\": false, \"reviewers\": [{\"type\": \"Team\", \"id\": $team_id}]}"; then
+    echo "Created environment $env_name in $repo (reviewers: $ops_team)."
+  else
+    env_todo="yes"
+    echo "Couldn't create environment $env_name (needs repo admin; see the error above)."
+  fi
+fi
+
+# 3. The caller workflow pull request in the repo, through the API (no clone needed).
 caller_pr=""
 if gh api "repos/$repo/contents/.github/workflows/claude-review.yml?ref=$default_branch" >/dev/null 2>&1; then
   echo "$repo already has .github/workflows/claude-review.yml; no caller pull request opened."
@@ -137,10 +204,13 @@ else
   elif gh api -X POST "repos/$repo/git/refs" -f ref="refs/heads/$caller_branch" -f sha="$base_sha" >/dev/null &&
      gh api -X PUT "repos/$repo/contents/.github/workflows/claude-review.yml" \
        -f message="Add Claude PR review on Amazon Bedrock" -f branch="$caller_branch" \
-       -f content="$(base64 <"$caller" | tr -d '\n')" >/dev/null; then
+       -f content="$(base64 <"$caller" | tr -d '\n')" >/dev/null &&
+     { [[ -z "$owners_new" ]] || gh api -X PUT "repos/$repo/contents/$owners_path" \
+       -f message="CODEOWNERS: workflow changes need an RTL Ops review" -f branch="$caller_branch" \
+       ${owners_sha:+-f sha="$owners_sha"} -f content="$(printf '%s\n' "$owners_new" | base64 | tr -d '\n')" >/dev/null; }; then
     caller_pr="$(gh pr create -R "$repo" --head "$caller_branch" --base "$default_branch" \
       --title "Add Claude PR review on Amazon Bedrock" \
-      --body "Adds the caller for the shared Claude PR review workflow in [$self](https://github.com/$self), pinned to \`$sha\`.
+      --body "Adds the caller for the shared Claude PR review workflow in [$self](https://github.com/$self), pinned to \`$sha\`$([[ -n "$owners_new" ]] && printf ', and adds `%s` to `%s`, so workflow changes need an RTL Ops review' "$owners_line" "$owners_path").
 
 Merge after $allow_pr is merged and its **Update review role trust** run has passed; until then the review job can't sign in to AWS.")"
     echo "Caller pull request: $caller_pr"
@@ -149,10 +219,11 @@ Merge after $allow_pr is merged and its **Update review role trust** run has pas
     echo "scope). Delete its $caller_branch branch if it was made."
     echo "Add this as .github/workflows/claude-review.yml in $repo by hand:"
     sed 's/^/  /' "$caller"
+    [[ -n "$owners_new" ]] && { echo "and make $owners_path:"; sed 's/^/  /' <<<"$owners_new"; }
   fi
 fi
 
-# 3. Org secrets: add the repo to each secret's selected repositories (needs admin:org).
+# 4. Org secrets: add the repo to each secret's selected repositories (needs admin:org).
 missing=()
 for s in "${secrets[@]}"; do
   if ! gh api -X PUT "orgs/ets-berkeley-edu/actions/secrets/$s/repositories/$repo_id" >/dev/null 2>&1; then
@@ -163,8 +234,14 @@ done
 echo
 echo "== Still to do"
 echo "1. Get $allow_pr reviewed and merged, then check its Update review role trust run passed."
-[[ -n "$caller_pr" ]] && echo "2. Then merge $caller_pr."
+if [[ -n "$env_todo" ]]; then
+  echo "-  Before merging the caller, a repo admin creates environment $env_name in $repo: Settings > Environments;"
+  echo "   required reviewers: team $ops_team; check Prevent self-review; uncheck Allow administrators to bypass."
+fi
 if [[ ${#missing[@]} -gt 0 ]]; then
-  echo "3. An org owner adds $repo to the selected repositories of: ${missing[*]}"
+  echo "-  An org owner adds $repo to the selected repositories of: ${missing[*]}"
   echo "   (Org settings > Secrets and variables > Actions; this token can't, it needs admin:org.)"
 fi
+echo "2. Then merge ${caller_pr:-the caller pull request}."
+echo "3. Then run: scripts/require-signoff $repo"
+echo "   (requires the review checks and code-owner review on $default_branch; needs repo admin)"

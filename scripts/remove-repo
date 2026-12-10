@@ -5,7 +5,10 @@
 #
 # It:
 #   1. Opens a pull request in the repo deleting .github/workflows/claude-review.yml, so its pull requests stop
-#      getting reviews. Merge this one first.
+#      getting reviews. Merge this one first. Before that, it runs scripts/require-signoff --remove, so the
+#      default branch stops requiring the review checks (otherwise every pull request, this one included, would
+#      wait for checks nothing reports). The security-signoff environment and the CODEOWNERS line stay; they're
+#      harmless, and a repo admin can delete them.
 #   2. Opens a pull request here removing the repo (and the comment above it) from allowed-repos.txt, and with
 #      --deny also adding it to denied-repos.txt so it can't come back. Merging it runs Update review role trust,
 #      which takes the repo off the AWS role.
@@ -112,7 +115,10 @@ $listed || echo "$repo isn't in allowed-repos.txt on main; no allowlist change."
 
 if $dry_run; then
   echo "Dry run. Would:"
-  $has_caller && [[ "$archived" != "true" ]] && echo "  open a pull request in $repo deleting $workflow"
+  if $has_caller && [[ "$archived" != "true" ]]; then
+    "$here/require-signoff" --remove --dry-run "$repo" | sed '1d;s/^/  /'
+    echo "  open a pull request in $repo deleting $workflow"
+  fi
   $has_caller && [[ "$archived" == "true" ]] && echo "  skip the caller pull request: $repo is archived"
   if $listed || [[ -n "$deny_reason" ]]; then
     echo "  open a pull request here with these changes:"
@@ -129,6 +135,8 @@ fi
 # 1. The caller pull request in the repo, through the API (no clone needed).
 caller_pr=""
 if $has_caller && [[ "$archived" != "true" ]]; then
+  "$here/require-signoff" --remove "$repo" | sed 1d ||
+    { echo "error: couldn't take the review checks out of $repo's rulesets (needs repo admin); nothing else done." >&2; exit 1; }
   base_sha="$(gh api "repos/$repo/git/ref/heads/$default_branch" --jq .object.sha)"
   file_sha="$(gh api "repos/$repo/contents/$workflow?ref=$default_branch" --jq .sha)"
   caller_branch="remove-claude-pr-review"
