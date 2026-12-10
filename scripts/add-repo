@@ -95,7 +95,7 @@ fi
 kind="$([[ "$visibility" == "public" ]] && echo "" || echo "[$visibility repo] ")"
 
 # The RTL Ops team must be able to write to the repo, or GitHub ignores it as a code owner.
-ops_role="$(gh api "orgs/ets-berkeley-edu/teams/$ops_team/repos/$repo" --jq .role_name 2>/dev/null || true)"
+ops_role="$(gh api "orgs/ets-berkeley-edu/teams/$ops_team/repos/$repo" --jq .role_name 2>/dev/null)" || ops_role=""
 case "$ops_role" in
   write|maintain|admin) echo "Team $ops_team: $ops_role access." ;;
   *) echo "error: team $ops_team has ${ops_role:-no} access to $repo; it needs write, or GitHub ignores it as a code owner." >&2
