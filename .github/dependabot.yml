@@ -1,0 +1,19 @@
+# Weekly update pull requests for the actions every workflow uses, pinned by commit SHA with the version in a comment;
+# Dependabot moves both. Each pull request runs CI like any other, and needs a reviewer like any other.
+#
+# anthropics/claude-code-action gets a pull request of its own: the review's safety depends on how it behaves (it
+# restores Claude's config files from the base branch, and its defaults sit under the workflow's --permission-mode and
+# --allowedTools), so read its release notes for changes to either before merging. The other actions are grouped.
+#
+# Callers pin this repo's workflow by SHA, so an update here reaches a repo's reviews only when its caller is moved.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: America/Los_Angeles }
+    groups:
+      claude-code-action:
+        patterns: ["anthropics/claude-code-action"]
+      actions:
+        patterns: ["*"]
+        exclude-patterns: ["anthropics/claude-code-action"]
