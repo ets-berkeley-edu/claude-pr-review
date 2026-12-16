@@ -1,8 +1,8 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   IAM role that GitHub Actions assumes through OIDC to run Claude PR reviews on Amazon Bedrock.
-  It can only invoke one Claude model and, optionally, publish to one encrypted SNS topic for private security
-  alerts; it has no other AWS access. No stored keys.
+  It can only invoke one Claude model, through the US cross-region profile, and, optionally, publish to one
+  encrypted SNS topic for private security alerts; it has no other AWS access. No stored keys.
 
 # Standalone on purpose: repos use different IaC (Terraform for Serena and BMU, none for others), and this role
 # serves all of them. Deploy once per AWS account:
@@ -36,7 +36,9 @@ Parameters:
     Type: String
     Default: claude-opus-5-5
     AllowedPattern: "^claude-[a-z0-9-]+$"
-    Description: Claude model the role may invoke, without the "anthropic." or region prefix.
+    Description: >-
+      Claude model the role may invoke, without the "anthropic." or region prefix. Callers use it through the us.
+      profile (us.anthropic.MODEL); other geographies' profiles are denied.
   CreateOidcProvider:
     Type: String
     Default: "false"
@@ -123,9 +125,12 @@ Resources:
                   - bedrock:InvokeModelWithResponseStream
                   - bedrock:GetInferenceProfile
                 Resource:
-                  # Cross-region profile (us./global.) in this account, and the models it routes to in any region.
-                  - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*.anthropic.${BedrockModel}*
-                  - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.${BedrockModel}*
+                  # US inference only: the us. cross-region profile, called in a US region, and the models it routes
+                  # to in US regions (us-east-1, us-east-2, us-west-2 today; us-* keeps working if AWS adds one).
+                  # Not global. or another geography's profile: global.'s models include a region-less ARN, which
+                  # no US region matches, so a caller that switches its model input to global. is denied.
+                  - !Sub arn:${AWS::Partition}:bedrock:us-*:${AWS::AccountId}:inference-profile/us.anthropic.${BedrockModel}*
+                  - !Sub arn:${AWS::Partition}:bedrock:us-*::foundation-model/anthropic.${BedrockModel}*
               - Sid: DiscoverInferenceProfiles
                 # List actions take no resource ARN. Read-only.
                 Effect: Allow
