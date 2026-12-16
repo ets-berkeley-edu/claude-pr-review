@@ -91,8 +91,9 @@ Terraform, others use none, and one shared role shouldn't belong to any single r
 
    - **Branch protection on `main`:** require a pull request with one approval, dismiss stale approvals when new
      commits are pushed, require approval of the most recent push, and include administrators, so every change
-     to `allowed-repos.txt` is reviewed as merged. Don't make **Check allowlist** a required check: it only runs
-     when the lists, scripts or workflows change, so other pull requests would wait for it forever.
+     to `allowed-repos.txt` is reviewed as merged. Also require the status check `check` (**Check allowlist**,
+     from GitHub Actions), so a list that fails it can't be merged. It runs on every pull request; don't give
+     it a path filter, or the pull requests it skips would wait for it forever.
    - **Environment `aws-trust`:** Settings > Environments > New environment.
      - **Required reviewers:** the Ops approvers (people or an Ops team). Check **Prevent self-review** and
        uncheck **Allow administrators to bypass configured protection rules**. Every run then waits for an Ops
