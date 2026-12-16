@@ -73,7 +73,9 @@ trap 'rm -rf "$tmp"; git -C "$root" switch -q "$start_branch" 2>/dev/null || tru
 # The deny list as merged on main (empty if main doesn't have the file yet).
 git -C "$root" show origin/main:denied-repos.txt >"$tmp/denied-repos.txt" 2>/dev/null || : >"$tmp/denied-repos.txt"
 python3 "$here/trust.py" denied --denied "$tmp/denied-repos.txt" "$repo"
-if git -C "$root" show origin/main:allowed-repos.txt | grep -qE "^${repo}[[:space:]]"; then
+# Compare the first field exactly (letter case aside, as trust.py does), not as a regex: a "." in a name matches anything.
+if git -C "$root" show origin/main:allowed-repos.txt |
+    awk -v r="$repo" '!/^[[:space:]]*#/ && tolower($1) == tolower(r) { found = 1 } END { exit !found }'; then
   echo "error: $repo is already in allowed-repos.txt on main" >&2
   exit 1
 fi
