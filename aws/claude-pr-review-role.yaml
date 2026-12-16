@@ -80,6 +80,41 @@ Resources:
         - Protocol: email
           Endpoint: !Ref SecurityAlertEmail
 
+  # The topic carries private reports of security issues in code that may be deployed, so only the team list may
+  # receive them and only the review role may send them. Without this, anyone in the account whose IAM policies
+  # allow sns:Subscribe could quietly subscribe an address of their own, and anyone allowed sns:Publish could send
+  # the list email that looks like a review's. Same-account access still needs an identity policy (the review
+  # role's allows sns:Publish); these Deny statements only narrow it. To change SecurityAlertEmail, deploy once
+  # with the new address in this policy's condition and the old subscription in place, or the new subscription is
+  # denied.
+  SecurityAlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: MakeAlertTopic
+    Properties:
+      Topics: [!Ref SecurityAlertTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: OnlyTheTeamListSubscribes
+            Effect: Deny
+            Principal: "*"
+            Action: sns:Subscribe
+            Resource: !Ref SecurityAlertTopic
+            Condition:
+              StringNotEqualsIgnoreCase:
+                sns:Endpoint: !Ref SecurityAlertEmail
+          - Sid: OnlyTheReviewRolePublishes
+            Effect: Deny
+            Principal: "*"
+            Action: sns:Publish
+            Resource: !Ref SecurityAlertTopic
+            Condition:
+              ArnNotEquals:
+                # Built from the name, not !GetAtt ReviewRole.Arn: a reference to ReviewRole would put this policy
+                # in every change set that modifies the role, and update-trust refuses any change set that isn't
+                # exactly one Modify of ReviewRole.
+                aws:PrincipalArn: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${RoleName}
+
   ReviewRole:
     Type: AWS::IAM::Role
     Properties:

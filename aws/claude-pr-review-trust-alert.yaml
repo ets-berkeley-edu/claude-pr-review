@@ -77,7 +77,7 @@ Resources:
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
-          - Sid: OnlyThisRulePublishes
+          - Sid: OnlyTheseRulesPublish
             Effect: Allow
             Principal:
               Service: events.amazonaws.com
@@ -85,7 +85,9 @@ Resources:
             Resource: !Ref AlertTopic
             Condition:
               ArnEquals:
-                aws:SourceArn: !GetAtt TrustChangeRule.Arn
+                aws:SourceArn:
+                  - !GetAtt TrustChangeRule.Arn
+                  - !GetAtt OidcProviderChangeRule.Arn
 
   TrustChangeRule:
     Type: AWS::Events::Rule
@@ -124,6 +126,38 @@ Resources:
             # .../github-claude-pr-review-deployer/update-trust-<run id>.
             InputTemplate: |
               "Claude PR review roles: <event> on <role> at <when> by <who> (failed attempts alert too). Expected only from an approved run of the Update review role trust workflow in ets-berkeley-edu/claude-pr-review; the session name ends in its run ID. If you can't match it to a run, treat it as an incident."
+
+  # Both roles trust the account's GitHub OIDC provider, so a change to it (a client ID added, a thumbprint
+  # replaced, the provider deleted or recreated) changes who can assume them, though neither role's trust policy
+  # changes. Other roles trust the same provider (Serena's pipeline roles), so this alerts on any change to any
+  # OIDC provider in the account: they're rare, and each one is worth a look.
+  OidcProviderChangeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: claude-pr-review-oidc-provider-change
+      Description: Changes to the account's OIDC identity providers, which the Claude PR review roles trust
+      State: ENABLED
+      EventPattern:
+        source: [aws.iam]
+        detail-type: [AWS API Call via CloudTrail]
+        detail:
+          eventSource: [iam.amazonaws.com]
+          eventName:
+            - CreateOpenIDConnectProvider
+            - DeleteOpenIDConnectProvider
+            - UpdateOpenIDConnectProviderThumbprint
+            - AddClientIDToOpenIDConnectProvider
+            - RemoveClientIDFromOpenIDConnectProvider
+      Targets:
+        - Id: email
+          Arn: !Ref AlertTopic
+          InputTransformer:
+            InputPathsMap:
+              event: $.detail.eventName
+              who: $.detail.userIdentity.arn
+              when: $.detail.eventTime
+            InputTemplate: |
+              "OIDC identity providers: <event> at <when> by <who> (failed attempts alert too). The Claude PR review roles, and other roles in the account, trust the GitHub provider, so this can change who may assume them. Nothing in the Claude PR review workflows makes this change; if Ops didn't plan it, treat it as an incident. CloudTrail has the provider and the details."
 
 Outputs:
   AlertTopicName:
