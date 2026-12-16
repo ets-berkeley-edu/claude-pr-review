@@ -21,7 +21,7 @@ Standard library only. Subcommands:
                            set: GitHubSubjects from allowed-repos.txt, every other parameter UsePreviousValue.
   current STACK_JSON       Print the stack's current GitHubSubjects value.
   verify-change-set JSON   From `aws cloudformation describe-change-set` output, fail unless the only change is a
-                           Modify of ReviewRole with no replacement.
+                           Modify of ReviewRole with no replacement, changing only AssumeRolePolicyDocument.
 
 Exit status: 0 on success, 1 on a validation failure, 2 on a usage error.
 
@@ -377,6 +377,12 @@ def cmd_verify_change_set(args: argparse.Namespace) -> int:
     scopes = changes[0].get("Scope") or []
     if scopes != ["Properties"]:
         return fail([f"ReviewRole change scope is {scopes}, expected only Properties; not executing"])
+    # Only the trust policy may change. The deployer has no IAM rights for anything else, so another property
+    # change would fail anyway; this stops it before CloudFormation tries, and rolls back, and before the alert.
+    targets = {d.get("Target", {}).get("Name") for d in changes[0].get("Details") or []}
+    if targets != {"AssumeRolePolicyDocument"}:
+        names = ", ".join(sorted(str(t) for t in targets)) or "none listed"
+        return fail([f"ReviewRole properties changing: {names}; expected only AssumeRolePolicyDocument; not executing"])
     return 0
 
 
