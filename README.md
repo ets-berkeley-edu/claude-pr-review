@@ -365,6 +365,9 @@ well as email.
 - The allowlist workflows use only `actions/checkout` and `aws-actions/configure-aws-credentials`; the review
   workflow also uses `anthropics/claude-code-action`. Every action is pinned to a commit SHA, checkout keeps no
   credentials, and the allowlist workflows start with no permissions and grant each job only what it needs.
+- Dependabot (`.github/dependabot.yml`) opens weekly pull requests to move those pins. `claude-code-action` gets a
+  pull request of its own: before merging it, check its release notes for changes to the config files it restores
+  from the base branch and to its permission mode, which the review's safety relies on.
 - The scripts use the Python standard library only; nothing is installed at run time.
 - This repo is public on purpose (private repos must be able to call its workflow). It holds no secrets,
   account numbers or role ARNs; the design doesn't depend on being hidden.
