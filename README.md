@@ -275,7 +275,11 @@ the org's plan; public repos don't.
 - Claude's transcript stays out of the job log (Actions logs of public repos are public). The `show-full-output`
   input prints it for debugging, and only takes effect on private repos.
 - Claude can read the checkout and the PR, and comment. It can't push, run arbitrary commands, or reach other AWS
-  services.
+  services. Its tool list is strict (`--permission-mode default`): claude-code-action's default, auto mode, would
+  let a safety check run tools outside the list. Read, Glob and Grep reach only the checkout (`./**`), not the
+  rest of the runner, where the job's AWS credentials and GitHub token are readable (`/proc/*/environ`). So text
+  planted in a PR or a comment can't have Claude read them and post them in a comment. Its allowed `gh` commands
+  can't expand variables or run nested commands; Claude Code refuses those.
 - A PR can't instruct its own review. Claude's instructions and settings (`CLAUDE.md`, `AGENTS.md`, `.claude/`,
   `.mcp.json`) come from the base branch: claude-code-action restores the root ones, and the workflow removes any
   the PR adds or changes in subdirectories. Claude reviews those changes in the diff like any other code.

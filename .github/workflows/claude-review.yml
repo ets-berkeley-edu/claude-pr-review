@@ -134,10 +134,17 @@ jobs:
           use_bedrock: "true"
           show_full_output: ${{ inputs.show-full-output && github.event.repository.private }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          # A strict tool list. The action starts Claude in auto mode, where a safety check may run a tool the list
+          # doesn't allow; --permission-mode default denies those (this comes after the action's own flag, so it
+          # wins). Read, Glob and Grep are limited to the checkout: unscoped, they reach the whole runner, including
+          # the job's AWS credentials and GitHub token in /proc/*/environ, which text planted in a PR or a comment
+          # could ask Claude to read and post. Claude Code still lets Claude read its own saved large outputs (a big
+          # diff), and refuses variables and nested commands in the allowed gh commands.
           claude_args: >-
             --model ${{ inputs.model }}
             --max-turns ${{ inputs.max-turns }}
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Read,Glob,Grep"
+            --permission-mode default
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),Read(./**),Glob(./**),Grep(./**)"
             --json-schema '{"type":"object","properties":{"private_findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"severity":{"type":"string","enum":["critical","high","medium","low"]},"summary":{"type":"string"},"fix":{"type":"string"}},"required":["file","severity","summary","fix"]}},"serious_findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"severity":{"type":"string","enum":["critical","high"]}},"required":["file","severity"]}}},"required":["private_findings","serious_findings"]}'
           # Only the PR number, repo name and visibility are interpolated, never the PR's title or body.
           prompt: |
