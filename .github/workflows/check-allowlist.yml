@@ -1,16 +1,14 @@
-# Check allowed-repos.txt on every pull request that changes it or denied-repos.txt: format, org, no wildcards or
-# duplicates, no denied repos, and the trust policy size. Needs no secrets and no AWS access.
+# Check allowed-repos.txt on every pull request (a required check on main): format, org, no wildcards or
+# duplicates, no denied repos, and the trust policy size. Also each repo's visibility: one that isn't public, or that
+# this job's token can't read, needs a note above its line saying who cleared it for Bedrock, whoever added it and
+# however. Weekly too, since a listed repo can be made private later. Needs no secrets and no AWS access.
 name: Check allowlist
 
 on:
-  pull_request:
-    paths:
-      - allowed-repos.txt
-      - denied-repos.txt
-      - scripts/**
-      - .github/workflows/update-trust.yml
-      - .github/workflows/check-allowlist.yml
-      - aws/**
+  pull_request: # no path filter: this is a required check, and a pull request it skipped would wait forever
+  schedule:
+    - cron: "17 15 * * 1" # Mondays, 7:17 or 8:17 Pacific
+  workflow_dispatch:
 
 permissions: {}
 
@@ -29,4 +27,6 @@ jobs:
       - name: Check allowed-repos.txt
         env:
           TRUST_MAX_POLICY_CHARS: ${{ vars.TRUST_MAX_POLICY_CHARS }}
-        run: python3 scripts/trust.py check
+          # Reads only public repos' settings; a private repo's lookup fails, and the check then needs its note.
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/trust.py check --visibility

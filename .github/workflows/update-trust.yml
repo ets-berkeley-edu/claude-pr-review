@@ -56,8 +56,11 @@ jobs:
             exit 1
           fi
 
+      # --visibility: a repo that isn't public (or can't be read with this token) needs a note saying who cleared it.
       - name: Check allowed-repos.txt
-        run: python3 scripts/trust.py check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/trust.py check --visibility
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:

@@ -90,6 +90,12 @@ if [[ "$visibility" != "public" ]]; then
     echo "  data classification is cleared, run again with --private and a note that says who cleared it." >&2
     exit 1
   fi
+  # The same rule trust.py check --visibility applies in CI and before every trust update.
+  if ! grep -qi 'cleared by' <<<"$note"; then
+    echo "error: $repo is $visibility, so the note must say who cleared it for Bedrock, as" >&2
+    echo "  \"... cleared by <system owner>, <date>\"." >&2
+    exit 2
+  fi
   echo "Private repo: the allowlist pull request title starts with "[private repo]" so its reviewer checks the clearance."
 fi
 kind="$([[ "$visibility" == "public" ]] && echo "" || echo "[$visibility repo] ")"
@@ -150,7 +156,7 @@ sed -e "s|@<SHA> # vX.Y.Z|@$sha # claude-pr-review main, $(date +%F)|" \
 grep -q "@$sha" "$caller" || { echo "error: couldn't pin the caller workflow" >&2; exit 1; }
 
 if $dry_run; then
-  python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt" --denied "$tmp/denied-repos.txt"
+  python3 "$here/trust.py" check --visibility --file "$tmp/allowed-repos.txt" --denied "$tmp/denied-repos.txt"
   echo "Dry run. Would add to allowed-repos.txt:"; printf '%s\n' "$entry" | sed 's/^/  /'
   $env_exists || echo "Would create environment $env_name in $repo: required reviewers team $ops_team, prevent self-review, no admin bypass."
   echo "Would open a pull request in $repo adding .github/workflows/claude-review.yml:"; sed 's/^/  /' "$caller"
@@ -161,7 +167,7 @@ if $dry_run; then
   exit 0
 fi
 
-python3 "$here/trust.py" check --file "$tmp/allowed-repos.txt" --denied "$tmp/denied-repos.txt"
+python3 "$here/trust.py" check --visibility --file "$tmp/allowed-repos.txt" --denied "$tmp/denied-repos.txt"
 git -C "$root" switch -q -c "$branch" origin/main
 cp "$tmp/allowed-repos.txt" "$list"
 git -C "$root" add allowed-repos.txt
