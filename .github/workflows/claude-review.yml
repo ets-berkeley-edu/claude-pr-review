@@ -52,12 +52,15 @@ permissions:
 
 jobs:
   review:
-    # Same-repo, non-draft PRs from humans only.
+    # Same-repo, non-draft PRs, except Dependabot's: its runs get no Actions secrets (so no role ARN) and a read-only
+    # token, so its review would fail and block every Dependabot PR. PRs from any other app are reviewed: a skipped
+    # job counts as a passing check, so skipping all bots would let an app's PR (the Claude GitHub App's, say) merge
+    # with no review and no sign-off.
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.type != 'Bot'
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

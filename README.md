@@ -247,8 +247,11 @@ the org's plan; public repos don't.
 
 ## Behavior
 
-- Runs on PR open, push, reopen and ready-for-review. Skips drafts, bot PRs and **fork PRs** (GitHub gives fork
-  runs no OIDC token; this is deliberate: `pull_request_target` is never used).
+- Runs on PR open, push, reopen and ready-for-review. Skips drafts, Dependabot's PRs and **fork PRs** (GitHub gives
+  fork runs no OIDC token, and Dependabot's runs no Actions secrets; this is deliberate: `pull_request_target` is
+  never used). A skipped job counts as a passing check, so those PRs merge without a review or a sign-off.
+  PRs from any other GitHub App are reviewed like a person's. An app whose runs don't get the repo's secrets fails
+  its review and is blocked until someone decides: review it, or add it to the skip in `claude-review.yml`.
 - Posts inline comments on findings, or one "no issues" comment. Comments describe the problem and the fix, never
   step-by-step exploitation.
 - **Security issues outside the PR on public repos.** Comments on a public repo are public, and a flaw Claude notices
