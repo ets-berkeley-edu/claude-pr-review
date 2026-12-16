@@ -136,8 +136,11 @@ The second argument is the data classification note: PR diffs go to Bedrock in o
 repo may send them. Public repos are fine: everything in them, pull requests included, is already public. A
 private repo may hold data that must not leave GitHub: the script refuses it unless you pass `--private`, and the
 note must say who cleared it (for example "Code only; cleared by the system owner, 2026-12-10"). Its allowlist
-pull request's title starts with `[private repo]` so the reviewer checks that. Nothing else checks it: CI
-doesn't look up visibility, so a private repo added to `allowed-repos.txt` by hand is caught only by its reviewer. The script:
+pull request's title starts with `[private repo]` so the reviewer checks that. The same rule holds however a repo
+gets on the list: `scripts/trust.py check --visibility` (in **Check allowlist**, weekly, and before every
+**Update review role trust** run) looks up each listed repo, and fails for one that isn't public, or that its
+token can't read, unless the comment above its line says who cleared it ("cleared by ..."). A repo made private
+after it was added fails the weekly check until its note says who cleared it, or it's removed. The script:
 
 1. Refuses a repo listed in [denied-repos.txt](denied-repos.txt). Looks up the repo's OIDC subject and visibility on
    GitHub and checks it (`scripts/trust.py check`: right org, no wildcards or duplicates, not denied, and the trust

@@ -4,10 +4,13 @@ never be on it (denied-repos.txt).
 
 Standard library only. Subcommands:
 
-  check [--online] [--file F] [--denied D]
+  check [--visibility] [--online] [--file F] [--denied D]
                            Validate allowed-repos.txt (or F): format, org, no wildcards, no duplicates, no repo
                            listed in denied-repos.txt (or D), and the size of the trust policy it produces. --online also asks GitHub (gh CLI) that
                            each subject is what GitHub issues; repos this token can't read are reported, not failed.
+                           --visibility asks GitHub (gh CLI) each repo's visibility, and fails for a repo that isn't
+                           public, or that this token can't read, unless the comment above its line says who
+                           cleared it ("cleared by ...").
   resolve OWNER/REPO       Print the repo's OIDC subject prefix, from GitHub (gh CLI).
   denied OWNER/REPO        Exit 1, with the reason, if the repo is in denied-repos.txt; otherwise exit 0.
   remove OWNER/REPO --file F
@@ -62,10 +65,11 @@ TRUST_SKELETON = (
 
 
 class Entry:
-    def __init__(self, line_no: int, repo: str, subject: str):
+    def __init__(self, line_no: int, repo: str, subject: str, note: str = ""):
         self.line_no = line_no
         self.repo = repo
         self.subject = subject
+        self.note = note  # the comment lines right above the entry, joined; "" if none
 
     @property
     def name(self) -> str:
@@ -81,16 +85,57 @@ def fail(errors: list[str]) -> int:
 def parse(path: Path) -> tuple[list[Entry], list[str]]:
     entries: list[Entry] = []
     errors: list[str] = []
+    # The comment block right above an entry is its note. A block that starts on line 1 is the file's header.
+    comment: list[str] = []
+    comment_start = 0
     for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw.strip()
-        if not line or line.startswith("#"):
+        if not line:
+            comment = []
             continue
+        if line.startswith("#"):
+            if not comment:
+                comment_start = n
+            comment.append(line.lstrip("#").strip())
+            continue
+        note = " ".join(comment) if comment and comment_start != 1 else ""
+        comment = []
         parts = line.split()
         if len(parts) != 2:
             errors.append(f"{path.name}:{n}: expected '<owner>/<name> <subject>', got {len(parts)} fields")
             continue
-        entries.append(Entry(n, parts[0], parts[1]))
+        entries.append(Entry(n, parts[0], parts[1], note))
     return entries, errors
+
+
+# A repo that isn't public may hold data that must not go to Bedrock, so its note must say who cleared it.
+CLEARED_RE = re.compile(r"\bcleared by\b", re.IGNORECASE)
+
+
+def visibility(repo: str) -> str | None:
+    """The repo's visibility (public, private or internal), or None if this token can't read it."""
+    owner, _, name = repo.partition("/")
+    data = gh_json([f"repos/{owner}/{name}"])
+    return data.get("visibility") if data else None
+
+
+def check_clearance(entries: list[Entry], path: Path) -> list[str]:
+    """Every listed repo that isn't public (or that this token can't read) needs a note saying who cleared it."""
+    errors: list[str] = []
+    for e in entries:
+        vis = visibility(e.repo)
+        if vis == "public":
+            continue
+        if not CLEARED_RE.search(e.note):
+            seen = f"is {vis}" if vis else "can't be read with this token, so it's treated as private"
+            errors.append(
+                f"{path.name}:{e.line_no}: {e.repo} {seen}. A repo that isn't public needs its data classification "
+                "cleared for Bedrock, and the comment above its line must say who cleared it ('cleared by <name>, "
+                "<date>'); see scripts/add-repo --private"
+            )
+        else:
+            print(f"notice: {e.repo} {'is ' + vis if vis else 'is not readable'}; its note says who cleared it")
+    return errors
 
 
 class Denied:
@@ -257,8 +302,12 @@ def cmd_check(args: argparse.Namespace) -> int:
         )
     if errors:
         return fail(errors)
+    if args.visibility:
+        problems = check_clearance(entries, path)
+        if problems:
+            return fail(problems)
     if args.online:
-        problems: list[str] = []
+        problems = []
         for e in entries:
             actual = resolve(e.repo)
             if actual is None:
@@ -336,6 +385,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("check")
     p.add_argument("--online", action="store_true")
+    p.add_argument("--visibility", action="store_true")
     p.add_argument(
         "--max-policy-chars", type=int, default=int(os.environ.get("TRUST_MAX_POLICY_CHARS") or TRUST_POLICY_LIMIT),
         help="default: $TRUST_MAX_POLICY_CHARS, else %(default)s",
