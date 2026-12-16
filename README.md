@@ -286,6 +286,11 @@ already public. Before enabling a private repo, confirm with the system's owner 
 fits its data classification (`scripts/add-repo --private`); the review prompt also flags personal data
 showing up in diffs.
 
+Inference stays in the US. The role allows only the `us.` cross-region profile, called in a US region, and the
+models it routes to in US regions (us-east-1, us-east-2 and us-west-2 today). The `global.` profile and other
+geographies' profiles are denied. A pull request runs its own branch's caller, so it could change the `model` or
+`aws-region` input; the review job checks both before signing in to AWS, and the role denies anything else anyway.
+
 ## Security
 
 This section answers the questions a security review of the allowlist deployer usually asks, including the
@@ -321,7 +326,7 @@ limits that remain.
 
 IAM can't limit what `UpdateAssumeRolePolicy` writes. Whoever controls a run could therefore make the review role
 trust anyone, or break the trust list so reviews stop. The review role itself can only invoke one Claude model on
-Bedrock and publish to its security-alert topic, so the worst case is someone else using that model at our cost,
+Bedrock, in the US, and publish to its security-alert topic, so the worst case is someone else using that model at our cost,
 and email to the security-alert list that looks like a review's private finding. No other role, resource or data
 in the account is reachable from it.
 
@@ -387,6 +392,6 @@ well as email.
   email alerts. Claude on Bedrock is billed under per-model service names such as
   "Claude Opus 5.5 (Amazon Bedrock Edition)", so a filter on "Amazon Bedrock" alone misses it; the template's
   comments say how to confirm the names in Cost Explorer.
-- Switch to Sonnet 5.5 per repo via the caller's `model` input (redeploy the role with `BedrockModel=claude-sonnet-5-5`
-  or a second stack, since the role allows one model).
+- Switch to Sonnet 5.5 per repo via the caller's `model` input, `us.anthropic.claude-sonnet-5-5` (redeploy the role
+  with `BedrockModel=claude-sonnet-5-5` or a second stack, since the role allows one model).
 - Drop `synchronize` from the caller's trigger types to review only on open/ready instead of every push.

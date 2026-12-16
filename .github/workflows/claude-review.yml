@@ -2,7 +2,8 @@
 # (examples/caller-claude-review.yml); the prompt, model and tool list live here, so they change in one place.
 #
 # Security model:
-# - AWS: GitHub OIDC assumes CLAUDE_REVIEW_AWS_ROLE_ARN, which may only invoke one Claude model (aws/). No keys.
+# - AWS: GitHub OIDC assumes CLAUDE_REVIEW_AWS_ROLE_ARN, which may only invoke one Claude model, in the US
+#   (us. profile, US regions; aws/). No keys.
 # - GitHub: the job's own GITHUB_TOKEN, limited to reading code and writing PR comments. No app, no private key.
 # - Triggered by pull_request only, never pull_request_target. Fork PRs are skipped: GitHub gives them no OIDC
 #   token or secrets, and PR code never runs with write access.
@@ -16,11 +17,11 @@ on:
   workflow_call:
     inputs:
       aws-region:
-        description: Region whose cross-region inference profile to use
+        description: US region to call Bedrock in (us-east-1, us-east-2 or us-west-2)
         type: string
         default: us-west-2
       model:
-        description: Bedrock inference profile ID (prefix matches the region group)
+        description: Bedrock US cross-region inference profile ID (us.anthropic.claude-...); other geographies fail
         type: string
         default: us.anthropic.claude-opus-5-5
       max-turns:
@@ -99,6 +100,22 @@ jobs:
                 ;;
             esac
           done <<<"$files"
+
+      # Inference stays in the US: a pull request runs its own branch's caller, so it could set another model or
+      # region. The role denies anything but the us. profile in US regions; this fails earlier, with a clear message.
+      - name: Check the model and region are US-only
+        env:
+          MODEL: ${{ inputs.model }}
+          REGION: ${{ inputs.aws-region }}
+        run: |
+          if [[ ! "$MODEL" =~ ^us\.anthropic\.claude-[a-z0-9-]+$ ]]; then
+            echo "::error::The model input must be a US cross-region profile (us.anthropic.claude-...), got: $MODEL"
+            exit 1
+          fi
+          if [[ ! "$REGION" =~ ^us-(east|west)-[0-9]+$ ]]; then
+            echo "::error::The aws-region input must be a US region (us-east-1, us-east-2 or us-west-2), got: $REGION"
+            exit 1
+          fi
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
