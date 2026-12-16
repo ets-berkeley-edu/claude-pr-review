@@ -252,9 +252,10 @@ the org's plan; public repos don't.
 - Posts inline comments on findings, or one "no issues" comment. Comments describe the problem and the fix, never
   step-by-step exploitation.
 - **Security issues outside the PR on public repos.** Comments on a public repo are public, and a flaw Claude notices
-  in code the PR doesn't change may already be deployed. For critical or high severity issues of that kind,
-  Claude posts only "possible security issue outside this PR's changes; maintainers notified privately", and the
-  details go by email through the SNS topic. Problems in lines the PR adds or changes are already public in the
+  in code the PR doesn't change may already be deployed. For any security, secrets, personal-data or logging issue
+  of that kind, whatever its severity, Claude posts only "possible security issue outside this PR's changes;
+  maintainers notified privately", and the details go by email through the SNS topic. Only critical and high ones
+  need the sign-off below. Problems in lines the PR adds or changes are already public in the
   diff, so they get normal inline comments. Private repos get inline comments for everything.
 - **A security issue needs a sign-off before merging.** When the review finds any critical or high severity security,
   secrets or personal-data issue (inline, or sent privately as above), the **security-signoff** job runs and waits
