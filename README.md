@@ -359,6 +359,15 @@ CloudTrail trail recording write management events there. Tested in a sandbox: e
 five minutes; with no trail, nothing alerted. EventBridge can send the same events to a SIEM or Security Hub as
 well as email.
 
+It also emails on any change to the account's OIDC identity providers (one created, deleted, or with a client ID
+or thumbprint changed). Both roles trust the GitHub provider, so such a change can alter who may assume them
+without touching either role. Other roles in the account trust that provider too, so these alerts aren't always
+about the reviews; nothing in this repo's workflows makes such a change.
+
+The security-alert topic, which carries private reports of issues in possibly deployed code, has a topic policy:
+only the address in `SecurityAlertEmail` may subscribe, and only the review role may publish. Its changes aren't
+alerted on: SNS events stay in the topic's region, and the alert stack is in us-east-1.
+
 **If an alert can't be matched to an approved run:**
 
 1. Stop further changes: Ops deletes the `claude-pr-review-deployer` stack. (Removing the environment secret
