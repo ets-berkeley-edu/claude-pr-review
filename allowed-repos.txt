@@ -13,3 +13,6 @@ ets-berkeley-edu/cspace-media-server repo:ets-berkeley-edu@283538/cspace-media-s
 
 # 2026-12-03: BMU. Added to the role by Ops by hand before this list existed; review tested on PR 221. Code only, no student data.
 ets-berkeley-edu/cspace-bulk-media-uploader repo:ets-berkeley-edu@283538/cspace-bulk-media-uploader@1391463041
+
+# 2026-12-22: Code, Solr schemas and synthetic test fixtures; no student or personal data
+ets-berkeley-edu/cspace-solr-ucb repo:ets-berkeley-edu@283538/cspace-solr-ucb@218626559
