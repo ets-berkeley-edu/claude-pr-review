@@ -15,8 +15,11 @@
 #   3. Creates the repo's security-signoff environment (required reviewers: the RTL Ops team, prevent self-review,
 #      no admin bypass), unless it exists. Needs repo admin; if it can't, it prints what a repo admin has to do.
 #   4. Opens a pull request in the repo adding .github/workflows/claude-review.yml, pinned to SHA (default: this
-#      repo's main), and "/.github/ @ets-berkeley-edu/rtl-ops" to its CODEOWNERS (creating .github/CODEOWNERS if it
-#      has none). Merge it after step 2's pull request is merged and its update-trust run has passed.
+#      repo's latest release tag), and "/.github/ @ets-berkeley-edu/rtl-ops" to its CODEOWNERS (creating
+#      .github/CODEOWNERS if it has none). If the repo has no Dependabot config, it also adds .github/dependabot.yml
+#      (from examples/), so the pin gets update pull requests; it never changes one that's there, and says so if
+#      that one doesn't cover GitHub Actions. Merge it after step 2's pull request is merged and its update-trust run
+#      has passed.
 #   5. Tries to add the repo to the org secrets' selected repositories. This needs a token with admin:org; if it
 #      can't, it prints what an org owner has to do.
 #   Last, once the caller is merged, run scripts/require-signoff OWNER/REPO: it makes the default branch require
@@ -65,7 +68,7 @@ env_name="security-signoff"
 [[ -z "$(git -C "$root" status --porcelain)" ]] || { echo "error: commit or stash your changes first" >&2; exit 2; }
 
 echo "== $repo"
-git -C "$root" fetch -q origin main
+git -C "$root" fetch -q --tags origin main
 tmp="$(mktemp -d)"
 start_branch="$(git -C "$root" rev-parse --abbrev-ref HEAD)"
 # On any exit, clean up and go back to the branch you started on.
@@ -142,9 +145,38 @@ else
 $owners_line"
 fi
 
-sha="${sha:-$(git -C "$root" rev-parse origin/main)}"
+# Dependabot: add the example config if the repo has none. One that's there is the repo's own: never edited.
+dependabot="$tmp/dependabot.yml" dependabot_add=true dependabot_todo=""
+cp "$root/examples/dependabot.yml" "$dependabot" # now, because the branch switch below may change the working tree
+for f in .github/dependabot.yml .github/dependabot.yaml; do
+  if dependabot_old="$(gh api "repos/$repo/contents/$f?ref=$default_branch" --jq .content 2>/dev/null | base64 -d 2>/dev/null)"; then
+    dependabot_add=false
+    if grep -qE "^[^#]*package-ecosystem[\"']?:[[:space:]]*[\"']?github-actions" <<<"$dependabot_old"; then
+      echo "Dependabot ($f): already covers GitHub Actions."
+    else
+      echo "Dependabot ($f): exists, but doesn't cover GitHub Actions."
+      dependabot_todo="Add a github-actions entry to $f in $repo, as in examples/dependabot.yml, so the review's pin gets updates."
+    fi
+    break
+  fi
+done
+
+# Pin the latest release, so Dependabot can follow it: it needs a tagged commit, with the tag in the comment.
+if [[ -z "$sha" ]]; then
+  release="$(git -C "$root" tag --list 'v*' --merged origin/main --sort=-v:refname |
+    grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p)" || release=""
+  sha="$(git -C "$root" rev-parse "${release:-origin/main}^{commit}")"
+fi
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "error: --sha must be a full 40-character commit SHA" >&2; exit 2; }
 git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null || { echo "error: $sha isn't a commit in this clone" >&2; exit 2; }
+pin_label="$(git -C "$root" tag --points-at "$sha" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p)" || pin_label=""
+if [[ -n "$pin_label" ]]; then
+  echo "Pin: $sha ($pin_label)"
+else
+  pin_label="claude-pr-review, $(date +%F)"
+  echo "Pin: $sha"
+  echo "  warning: it isn't a release tag's commit, so Dependabot can't follow it from release to release."
+fi
 
 # 1. The allowlist change, on a branch from origin/main.
 branch="add-repo/$name"
@@ -154,7 +186,7 @@ printf '%s\n' "$entry" >>"$tmp/allowed-repos.txt"
 
 # The caller workflow, from the example, pinned to SHA.
 caller="$tmp/claude-review.yml"
-sed -e "s|@<SHA> # vX.Y.Z|@$sha # claude-pr-review main, $(date +%F)|" \
+sed -e "s|@<SHA> # vX.Y.Z|@$sha # $pin_label|" \
   -e '1,2{/^# Copy to /d;/^# Pin the reusable/d;}' \
   <(git -C "$root" show "$sha:examples/caller-claude-review.yml") >"$caller"
 grep -q "@$sha" "$caller" || { echo "error: couldn't pin the caller workflow" >&2; exit 1; }
@@ -167,6 +199,8 @@ if $dry_run; then
   if [[ -n "$owners_new" ]]; then
     echo "and $([[ -n "$owners_sha" ]] && echo "changing" || echo "adding") $owners_path to:"; sed 's/^/  /' <<<"$owners_new"
   fi
+  if $dependabot_add; then echo "and adding .github/dependabot.yml:"; sed 's/^/  /' "$dependabot"; fi
+  [[ -z "$dependabot_todo" ]] || echo "To do by hand: $dependabot_todo"
   echo "Then, after the caller is merged: scripts/require-signoff $repo"
   exit 0
 fi
@@ -204,6 +238,7 @@ fi
 caller_pr=""
 if gh api "repos/$repo/contents/.github/workflows/claude-review.yml?ref=$default_branch" >/dev/null 2>&1; then
   echo "$repo already has .github/workflows/claude-review.yml; no caller pull request opened."
+  if $dependabot_add; then dependabot_todo="Add examples/dependabot.yml to $repo as .github/dependabot.yml, so the review's pin gets updates."; fi
 else
   base_sha="$(gh api "repos/$repo/git/ref/heads/$default_branch" --jq .object.sha)"
   caller_branch="claude-pr-review"
@@ -211,16 +246,20 @@ else
     echo "$repo already has a branch $caller_branch (an earlier run?); no caller pull request opened."
     echo "Finish that branch's pull request, or delete the branch and add this as .github/workflows/claude-review.yml:"
     sed 's/^/  /' "$caller"
+    if $dependabot_add; then dependabot_todo="Unless that branch has it, add examples/dependabot.yml to $repo as .github/dependabot.yml."; fi
   elif gh api -X POST "repos/$repo/git/refs" -f ref="refs/heads/$caller_branch" -f sha="$base_sha" >/dev/null &&
      gh api -X PUT "repos/$repo/contents/.github/workflows/claude-review.yml" \
        -f message="Add Claude PR review on Amazon Bedrock" -f branch="$caller_branch" \
        -f content="$(base64 <"$caller" | tr -d '\n')" >/dev/null &&
      { [[ -z "$owners_new" ]] || gh api -X PUT "repos/$repo/contents/$owners_path" \
        -f message="CODEOWNERS: workflow changes need an RTL Ops review" -f branch="$caller_branch" \
-       ${owners_sha:+-f sha="$owners_sha"} -f content="$(printf '%s\n' "$owners_new" | base64 | tr -d '\n')" >/dev/null; }; then
+       ${owners_sha:+-f sha="$owners_sha"} -f content="$(printf '%s\n' "$owners_new" | base64 | tr -d '\n')" >/dev/null; } &&
+     { ! $dependabot_add || gh api -X PUT "repos/$repo/contents/.github/dependabot.yml" \
+       -f message="Dependabot: weekly updates for GitHub Actions" -f branch="$caller_branch" \
+       -f content="$(base64 <"$dependabot" | tr -d '\n')" >/dev/null; }; then
     caller_pr="$(gh pr create -R "$repo" --head "$caller_branch" --base "$default_branch" \
       --title "Add Claude PR review on Amazon Bedrock" \
-      --body "Adds the caller for the shared Claude PR review workflow in [$self](https://github.com/$self), pinned to \`$sha\`$([[ -n "$owners_new" ]] && printf ', and adds `%s` to `%s`, so workflow changes need an RTL Ops review' "$owners_line" "$owners_path").
+      --body "Adds the caller for the shared Claude PR review workflow in [$self](https://github.com/$self), pinned to \`$sha\`$([[ -n "$owners_new" ]] && printf ', and adds `%s` to `%s`, so workflow changes need an RTL Ops review' "$owners_line" "$owners_path").$($dependabot_add && printf '\n\nAlso adds `.github/dependabot.yml`: weekly update pull requests for the GitHub Actions this repo uses, the review workflow included. The Claude review skips those, so a person needs to read them.')
 
 Merge after $allow_pr is merged and its **Update review role trust** run has passed; until then the review job can't sign in to AWS.")"
     echo "Caller pull request: $caller_pr"
@@ -230,6 +269,7 @@ Merge after $allow_pr is merged and its **Update review role trust** run has pas
     echo "Add this as .github/workflows/claude-review.yml in $repo by hand:"
     sed 's/^/  /' "$caller"
     [[ -n "$owners_new" ]] && { echo "and make $owners_path:"; sed 's/^/  /' <<<"$owners_new"; }
+    if $dependabot_add; then dependabot_todo="Add examples/dependabot.yml to $repo as .github/dependabot.yml, so the review's pin gets updates."; fi
   fi
 fi
 
@@ -252,6 +292,7 @@ if [[ ${#missing[@]} -gt 0 ]]; then
   echo "-  An org owner adds $repo to the selected repositories of: ${missing[*]}"
   echo "   (Org settings > Secrets and variables > Actions; this token can't, it needs admin:org.)"
 fi
+[[ -z "$dependabot_todo" ]] || echo "-  $dependabot_todo"
 echo "2. Then merge ${caller_pr:-the caller pull request}."
 echo "3. Then run: scripts/require-signoff $repo"
 echo "   (requires the review checks and code-owner review on $default_branch; needs repo admin)"

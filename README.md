@@ -152,9 +152,12 @@ after it was added fails the weekly check until its note says who cleared it, or
    **Prevent self-review** on, administrators can't bypass, no secrets. It does this before the caller exists,
    because GitHub would create a missing environment with no reviewers. This needs repo admin; otherwise it
    prints the steps for a repo admin.
-4. Opens a pull request in the repo adding `.github/workflows/claude-review.yml`, pinned to this repo's `main`
-   (`--sha` to pin another commit), and adding `/.github/ @ets-berkeley-edu/rtl-ops` to the end of its CODEOWNERS
-   (`.github/CODEOWNERS` if it has none). Merge it after step 2's run has passed.
+4. Opens a pull request in the repo adding `.github/workflows/claude-review.yml`, pinned to this repo's latest
+   release tag (`--sha` to pin another commit), and adding `/.github/ @ets-berkeley-edu/rtl-ops` to the end of its
+   CODEOWNERS (`.github/CODEOWNERS` if it has none). If the repo has no Dependabot config, it also adds
+   [`.github/dependabot.yml`](examples/dependabot.yml): weekly update pull requests for its GitHub Actions, so the
+   pin follows this repo's releases. It never changes a config that's there; if that one doesn't cover GitHub
+   Actions, it tells you what to add. Merge the pull request after step 2's run has passed.
 5. Adds the repo to both org secrets' selected repositories, if your token has `admin:org`; otherwise it tells you
    what an org owner has to do.
 
