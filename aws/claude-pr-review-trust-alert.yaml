@@ -125,16 +125,20 @@ Resources:
             # Who made the change, not the new policy itself. An update-trust run shows up as
             # .../github-claude-pr-review-deployer/update-trust-<run id>.
             InputTemplate: |
-              "Claude PR review roles: <event> on <role> at <when> (UTC)."
-              "Made by: <who>"
-              "Failed attempts send this alert too."
+              "Someone changed an AWS role used by our Claude PR reviews."
               ""
-              "This is expected if it matches one of these:"
-              "1. An approved run of the Update review role trust workflow. The event is UpdateAssumeRolePolicy, and the name after Made by ends in update-trust- and the run ID. Runs: https://github.com/ets-berkeley-edu/claude-pr-review/actions/workflows/update-trust.yml"
-              "2. A change Ops made by hand for a CS ticket. Made by shows an Ops person's sign-in, and the ticket covers this change at about this time."
+              "What: <event> on <role>"
+              "When: <when> (UTC)"
+              "Who: <who>"
+              "(You also get this email if someone tried to make a change and it failed.)"
               ""
-              "If it matches neither, treat it as an incident: follow 'If an alert can't be matched to an approved run or a CS ticket' in the README of ets-berkeley-edu/claude-pr-review."
-              "Don't use the unsubscribe link below: it could stop these alerts for the whole list."
+              "Was this planned? It's fine if either of these is true:"
+              "- We just added or removed a repository. Who ends in update-trust- and a number."
+              "- Ops made this change for a CS ticket."
+              ""
+              "If neither is true, treat it as a security incident. What to do is at the end of this section: https://github.com/ets-berkeley-edu/claude-pr-review#detection"
+              ""
+              "Please don't click unsubscribe below. It could stop these emails for everyone."
 
   # Both roles trust the account's GitHub OIDC provider, so a change to it (a client ID added, a thumbprint
   # replaced, the provider deleted or recreated) changes who can assume them, though neither role's trust policy
