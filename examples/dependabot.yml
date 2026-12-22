@@ -1,0 +1,12 @@
+# Weekly update pull requests (Mondays) for the GitHub Actions the workflows use, grouped into one. That includes the
+# Claude PR review's caller (claude-review.yml): it gets a new release of claude-pr-review only when its pin moves.
+#
+# The Claude review skips Dependabot's pull requests, so a person reads each one before merging.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: America/Los_Angeles }
+    groups:
+      actions:
+        patterns: ["*"]
