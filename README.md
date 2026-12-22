@@ -176,6 +176,19 @@ repo's rulesets already require all three, it changes nothing; otherwise it crea
 "Claude PR review". Both checks report on every pull request: skipped jobs count as passing. Open pull requests
 report `security-signoff` only after the default branch is merged into them. `--dry-run` shows what it would do.
 
+From then on, changes reach the default branch only through a pull request that passes both checks; direct pushes
+are refused. Changes under `.github/` need an RTL Ops approval.
+
+**If the review checks block every pull request** (for example, because AWS or Claude is down), a repo admin can
+turn the requirement off:
+
+```bash
+scripts/require-signoff --remove ets-berkeley-edu/REPO
+```
+
+Until it's turned back on, pull requests can merge without a review or a security sign-off, and direct pushes may
+work again. When the problem is fixed, run `scripts/require-signoff ets-berkeley-edu/REPO`.
+
 Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
 
 ## Removing a repo
