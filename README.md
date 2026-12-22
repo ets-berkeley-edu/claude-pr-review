@@ -368,7 +368,7 @@ The security-alert topic, which carries private reports of issues in possibly de
 only the address in `SecurityAlertEmail` may subscribe, and only the review role may publish. Its changes aren't
 alerted on: SNS events stay in the topic's region, and the alert stack is in us-east-1.
 
-**If an alert can't be matched to an approved run:**
+**If an alert can't be matched to an approved run or a CS ticket:**
 
 1. Stop further changes: Ops deletes the `claude-pr-review-deployer` stack. (Removing the environment secret
    isn't enough: the role ARN isn't really secret.)

@@ -125,7 +125,16 @@ Resources:
             # Who made the change, not the new policy itself. An update-trust run shows up as
             # .../github-claude-pr-review-deployer/update-trust-<run id>.
             InputTemplate: |
-              "Claude PR review roles: <event> on <role> at <when> by <who> (failed attempts alert too). Expected only from an approved run of the Update review role trust workflow in ets-berkeley-edu/claude-pr-review; the session name ends in its run ID. If you can't match it to a run, treat it as an incident."
+              "Claude PR review roles: <event> on <role> at <when> (UTC)."
+              "Made by: <who>"
+              "Failed attempts send this alert too."
+              ""
+              "This is expected if it matches one of these:"
+              "1. An approved run of the Update review role trust workflow. The event is UpdateAssumeRolePolicy, and the name after Made by ends in update-trust- and the run ID. Runs: https://github.com/ets-berkeley-edu/claude-pr-review/actions/workflows/update-trust.yml"
+              "2. A change Ops made by hand for a CS ticket. Made by shows an Ops person's sign-in, and the ticket covers this change at about this time."
+              ""
+              "If it matches neither, treat it as an incident: follow 'If an alert can't be matched to an approved run or a CS ticket' in the README of ets-berkeley-edu/claude-pr-review."
+              "Don't use the unsubscribe link below: it could stop these alerts for the whole list."
 
   # Both roles trust the account's GitHub OIDC provider, so a change to it (a client ID added, a thumbprint
   # replaced, the provider deleted or recreated) changes who can assume them, though neither role's trust policy
