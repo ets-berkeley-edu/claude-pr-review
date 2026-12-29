@@ -12,7 +12,9 @@
 # It refuses until the repo is ready, because a required check that never reports blocks every pull request:
 #   - the caller on the default branch pins a claude-pr-review commit that has the security-signoff job, and
 #     grants actions: read;
-#   - the security-signoff environment exists and has required reviewers.
+#   - in a public repo, the security-signoff environment exists and has required reviewers;
+#   - in a private one, where sign-off is an approving pull request review, the pinned commit supports that and every
+#     approver it lists can read the repo. Run this again after making a public repo private.
 #
 # --remove undoes it, and must run BEFORE the caller is deleted (scripts/remove-repo says so): it deletes the
 # "Claude PR review" ruleset, and takes the two checks out of any other ruleset that requires them (code-owner
@@ -140,12 +142,22 @@ grep -qE '^[[:space:]]+actions:[[:space:]]*read' <<<"$caller" ||
   { echo "error: the caller doesn't grant actions: read, which the security-signoff job needs. Add it first." >&2; exit 1; }
 echo "Caller: pinned to ${pin:0:7}, grants actions: read."
 
-# Ready? The environment.
-reviewers="$(gh api "repos/$repo/environments/security-signoff" \
-  --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer | (.slug // .login)] | join(",")' 2>/dev/null)" ||
-  { echo "error: $repo has no security-signoff environment. Create it (scripts/add-repo does, or see the README)." >&2; exit 1; }
-[[ -n "$reviewers" ]] || { echo "error: the security-signoff environment has no required reviewers. Add the RTL Ops team." >&2; exit 1; }
-echo "Environment security-signoff: required reviewers $reviewers."
+# Ready? Whoever signs off: by pull request review in a private repo, through the environment in a public one.
+if [[ "$(gh api "repos/$repo" --jq .private)" == "true" ]]; then
+  approvers="$(git -C "$root" show "$pin:.github/workflows/claude-review.yml" | sed -n 's/^ *SIGNOFF_APPROVERS: *//p')"
+  [[ -n "$approvers" ]] || { echo "error: $repo is private, and the caller pins ${pin:0:7}, whose sign-off works only in public repos. Repin it to a newer release first." >&2; exit 1; }
+  for a in $approvers; do
+    access="$(gh api "repos/$repo/collaborators/$a/permission" --jq .permission 2>/dev/null)" || access=""
+    [[ -n "$access" && "$access" != "none" ]] || { echo "error: sign-off approver $a can't read $repo. Give them access first." >&2; exit 1; }
+  done
+  echo "Private repo: sign-off by pull request review, from: $approvers."
+else
+  reviewers="$(gh api "repos/$repo/environments/security-signoff" \
+    --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer | (.slug // .login)] | join(",")' 2>/dev/null)" ||
+    { echo "error: $repo has no security-signoff environment. Create it (scripts/add-repo does, or see the README)." >&2; exit 1; }
+  [[ -n "$reviewers" ]] || { echo "error: the security-signoff environment has no required reviewers. Add the RTL Ops team." >&2; exit 1; }
+  echo "Environment security-signoff: required reviewers $reviewers."
+fi
 
 # Already required, by any ruleset?
 effective="$(gh api "repos/$repo/rules/branches/$branch" --paginate)"

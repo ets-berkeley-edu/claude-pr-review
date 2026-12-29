@@ -9,8 +9,9 @@
 #   token or secrets, and PR code never runs with write access.
 # - Claude can only read the checkout, read the PR and post comments. It can't run other commands or push.
 # - A critical or high security finding needs a person's sign-off before the PR can merge: the security-signoff job
-#   runs only then, in the caller repo's security-signoff environment (required reviewers: the RTL Ops team). The
-#   repo's ruleset requires both jobs' checks; see the README, Adding a repo.
+#   runs only then. In a public repo it waits in the security-signoff environment (required reviewers: the RTL Ops
+#   team). In a private one, where GitHub's Team plan has no required reviewers, it needs an approving pull request
+#   review from someone on the list in that job. The repo's ruleset requires both jobs' checks; see the README.
 name: Claude PR review (reusable)
 
 on:
@@ -70,6 +71,8 @@ jobs:
     outputs:
       # "true" when a critical or high security finding needs a sign-off (see security-signoff). Counts only.
       signoff: ${{ steps.findings.outputs.signoff }}
+      # When the review finished (UTC). In private repos, only an approval given after this is a sign-off.
+      reviewed-at: ${{ steps.findings.outputs.reviewed-at }}
     # Claude Code also calls default Sonnet and Haiku models for background tasks, which the one-model role
     # denies. Point them at the input model. This must be job-level env: claude-code-action copies these from the
     # env context, which a step-level env doesn't reach.
@@ -199,7 +202,9 @@ jobs:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           TOPIC_ARN: ${{ secrets.security-alert-topic-arn }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          PRIVATE: ${{ github.event.repository.private }}
         run: |
+          echo "reviewed-at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           if [ -z "$EXECUTION_FILE" ] || [ ! -f "$EXECUTION_FILE" ]; then
             echo "::error::Can't read the review's result (no execution file), so possible security findings outside this PR's changes couldn't be checked."
             exit 1
@@ -235,26 +240,36 @@ jobs:
           fi
           if [ $((private_serious + serious)) -gt 0 ]; then
             echo "signoff=true" >> "$GITHUB_OUTPUT"
-            echo "Security sign-off needed: $serious critical or high finding(s) in this PR's changes (inline comments), $private_serious outside them (sent privately). The security-signoff job waits for an approval." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$PRIVATE" = "true" ]; then
+              how="The security-signoff check fails until a sign-off approver approves the pull request; then re-run the failed job."
+            else
+              how="The security-signoff job waits for an approval."
+            fi
+            echo "Security sign-off needed: $serious critical or high finding(s) in this PR's changes (inline comments), $private_serious outside them (sent privately). $how" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "signoff=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Waits for a person to approve, through the caller repo's security-signoff environment, whenever the review found
-  # a critical or high security issue. Skipped otherwise, and a skipped job passes a required check. It doesn't sign
-  # in to AWS, so the review role's trust (subject ...:pull_request) is unchanged.
+  # Needs a person's approval whenever the review found a critical or high security issue. Skipped otherwise, and a
+  # skipped job passes a required check. It doesn't sign in to AWS, so the review role's trust (subject
+  # ...:pull_request) is unchanged. How the person approves depends on the repo:
+  # - Public: the job waits in the caller repo's security-signoff environment.
+  # - Private: GitHub's Team plan has no required reviewers on private repos' environments, so the job uses none. It
+  #   fails until the pull request has an approving review that counts (see the last step), and is then re-run.
   security-signoff:
     needs: review
     if: needs.review.outputs.signoff == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    environment: security-signoff
+    environment: ${{ !github.event.repository.private && 'security-signoff' || '' }}
     permissions:
       actions: read
+      pull-requests: read
     steps:
       # Fails closed: if the environment has no required reviewers (GitHub creates a missing environment without
       # any), the job starts without an approval, finds none here, and fails.
       - name: Check that someone other than the PR author approved
+        if: ${{ !github.event.repository.private }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -266,6 +281,43 @@ jobs:
           approvers=$(grep -vxF -- "$AUTHOR" <<<"$approvers" || true)
           if [ -z "$approvers" ]; then
             echo "::error::No approval of the security-signoff environment by someone other than the PR author. Give the environment required reviewers (the RTL Ops team) with Prevent self-review on, then re-run this job."
+            exit 1
+          fi
+          echo "Security sign-off approved by: $(tr '\n' ' ' <<<"$approvers")"
+
+      # Private repos. Who can sign off is set here, not in an input or an Actions variable: a pull request runs its
+      # own branch's caller, and anyone with write access can set a repo's variables. To change the list, release a
+      # new version and move each private repo's pin to it.
+      # An approval counts only if it's that person's latest verdict, for the commit this run reviewed, and given
+      # after the review finished (so they could see the findings). The PR's author and whoever started this run (who
+      # pushed the commit) can't sign off. If the reviews can't be read, the step fails.
+      - name: Check for a sign-off approver's review
+        if: ${{ github.event.repository.private }}
+        env:
+          SIGNOFF_APPROVERS: remillet felder dg-ucb
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          ACTOR: ${{ github.actor }}
+          REVIEWED_AT: ${{ needs.review.outputs.reviewed-at }}
+        run: |
+          if [ -z "$REVIEWED_AT" ] || [ -z "$HEAD_SHA" ]; then
+            echo "::error::Can't tell which review this sign-off is for. Re-run all jobs."
+            exit 1
+          fi
+          reviews=$(gh api --paginate --slurp "repos/$GH_REPO/pulls/$PR/reviews?per_page=100")
+          approvers=$(jq -r --arg allowed "$SIGNOFF_APPROVERS" --arg author "$AUTHOR" --arg actor "$ACTOR" \
+            --arg sha "$HEAD_SHA" --arg since "$REVIEWED_AT" '
+              ($allowed | ascii_downcase | split(" ") - [$author, $actor | ascii_downcase]) as $ok
+              | [.[][] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")
+                 | . + {who: (.user.login // "" | ascii_downcase)}]
+              | group_by(.who) | map(max_by(.submitted_at)) | .[]
+              | select(.state == "APPROVED" and .commit_id == $sha and .submitted_at > $since)
+              | select(.who as $w | $ok | index($w)) | .who' <<<"$reviews")
+          if [ -z "$approvers" ]; then
+            echo "::error::Claude found a critical or high security issue. Fix it and push, or have a sign-off approver (${SIGNOFF_APPROVERS// /, }; not the PR's author or whoever pushed) read the findings and approve this pull request, then choose Re-run failed jobs. Only an approval of the latest commit, given after the review finished ($REVIEWED_AT), counts."
             exit 1
           fi
           echo "Security sign-off approved by: $(tr '\n' ' ' <<<"$approvers")"
