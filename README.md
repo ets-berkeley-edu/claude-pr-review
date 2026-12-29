@@ -151,7 +151,8 @@ after it was added fails the weekly check until its note says who cleared it, or
 3. Creates the repo's `security-signoff` environment, unless it exists: required reviewers the RTL Ops team,
    **Prevent self-review** on, administrators can't bypass, no secrets. It does this before the caller exists,
    because GitHub would create a missing environment with no reviewers. This needs repo admin; otherwise it
-   prints the steps for a repo admin.
+   prints the steps for a repo admin. A private repo gets no environment: its sign-off is a pull request review
+   ([Behavior](#behavior)).
 4. Opens a pull request in the repo adding `.github/workflows/claude-review.yml`, pinned to this repo's latest
    release tag (`--sha` to pin another commit), and adding `/.github/ @ets-berkeley-edu/rtl-ops` to the end of its
    CODEOWNERS (`.github/CODEOWNERS` if it has none). If the repo has no Dependabot config, it also adds
@@ -173,7 +174,8 @@ scripts/require-signoff ets-berkeley-edu/REPO
 ```
 
 It checks the repo is ready (the caller on the default branch pins a commit with the `security-signoff` job and
-grants `actions: read`; the environment has required reviewers), then makes the default branch require the checks
+grants `actions: read`; in a public repo, the environment has required reviewers; in a private one, the pinned
+version supports sign-off by pull request review and its approvers can read the repo), then makes the default branch require the checks
 `review / review` and `review / security-signoff` (source: GitHub Actions) and a review from code owners. If the
 repo's rulesets already require all three, it changes nothing; otherwise it creates or updates its own ruleset,
 "Claude PR review". Both checks report on every pull request: skipped jobs count as passing. Open pull requests
@@ -191,6 +193,10 @@ scripts/require-signoff --remove ets-berkeley-edu/REPO
 
 Until it's turned back on, pull requests can merge without a review or a security sign-off, and direct pushes may
 work again. When the problem is fixed, run `scripts/require-signoff ets-berkeley-edu/REPO`.
+
+**Before making a listed repo private:** move its caller to a release that supports sign-off in private repos, and put
+who cleared it for Bedrock in its note in `allowed-repos.txt`. Afterwards, run `scripts/require-signoff` on it again:
+it checks that the sign-off can work. With an older version, a pull request with a serious finding can't be signed off.
 
 Optional: a `CLAUDE.md` at the repo root gives Claude project-specific review rules.
 
@@ -248,6 +254,9 @@ Run `add-repo` and `remove-repo` from a clean clone of this repo. Try `--dry-run
 shows the changes without pushing or opening anything. Both read the lists as merged on `main`, and both return
 you to the branch you started on, even if they fail.
 
+The review workflow's private-repo sign-off step has tests, which run on every pull request here (`tests.yml`). They
+need bash and `jq`: `python3 -m unittest discover -s tests`
+
 ## Limits and alternatives
 
 **Size limit.** IAM allows a 2,048-character trust policy by default, about 22 repos. `scripts/trust.py check`
@@ -282,16 +291,30 @@ the org's plan; public repos don't.
   diff, so they get normal inline comments. Private repos get inline comments for everything.
 - **A security issue needs a sign-off before merging.** When the review finds any critical or high severity security,
   secrets or personal-data issue (inline, or sent privately as above), the **security-signoff** job runs and waits
-  for an approval in the repo's `security-signoff` environment, whose required reviewer is the RTL Ops team. The
-  approver reads the inline comments or the alert email, then approves (the PR can merge) or rejects (the check
-  fails). Without such a finding the job is skipped, which passes a required check. A new push starts a new review,
+  for an approval. In a public repo, that's in the repo's `security-signoff` environment, whose required reviewer is
+  the RTL Ops team (private repos: see below). The approver reads the inline comments or the alert email, then
+  approves (the PR can merge) or rejects (the check fails). Without such a finding the job is skipped, which passes a required check. A new push starts a new review,
   so an approval never carries over to new code. The job confirms that someone other than the PR author approved,
   so an environment left without reviewers fails instead of passing. This rests on Claude's severity judgment: a
   missed finding means no sign-off.
 
-  **To sign off** (RTL Ops): approving the pull request itself (Review changes > Approve) does **not** count. On the
-  pull request, click **Details** next to **review / security-signoff** (or open the run from the Actions tab), then
+  **To sign off in a public repo** (RTL Ops): approving the pull request itself (Review changes > Approve) does **not**
+  count. On the pull request, click **Details** next to **review / security-signoff** (or open the run from the Actions tab), then
   **Review deployments**, tick **security-signoff**, and **Approve and deploy**. **Reject** fails the check.
+
+  **To sign off in a private repo:** GitHub's Team plan has no required reviewers for private repos' environments, so
+  there the **security-signoff** check fails until a sign-off approver approves the pull request itself. The approvers
+  are listed in `SIGNOFF_APPROVERS` in `claude-review.yml`. Read the findings, choose **Review changes > Approve** with
+  a comment saying why it's safe to merge, then open the failed check and choose **Re-run failed jobs** (not **Re-run
+  all jobs**, which starts a new review and needs a new approval). An approval counts only if:
+
+  - it's from someone on the list who isn't the PR's author or the person whose push started the run;
+  - it's for the PR's latest commit, and given after Claude's review of it finished;
+  - it's still that person's latest verdict: not dismissed, and not followed by a request for changes.
+
+  Or fix the problem and push: if the new review has no serious finding, no approval is needed. The list is in the
+  workflow because a pull request can change its own caller's inputs, and anyone with write access can set a repo's
+  Actions variables. Changing it takes a new release, then a new pin in each private repo.
 - Claude's transcript stays out of the job log (Actions logs of public repos are public). The `show-full-output`
   input prints it for debugging, and only takes effect on private repos.
 - Claude can read the checkout and the PR, and comment. It can't push, run arbitrary commands, or reach other AWS

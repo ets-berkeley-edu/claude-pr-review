@@ -14,6 +14,7 @@
 #      update-trust); nobody needs to touch AWS.
 #   3. Creates the repo's security-signoff environment (required reviewers: the RTL Ops team, prevent self-review,
 #      no admin bypass), unless it exists. Needs repo admin; if it can't, it prints what a repo admin has to do.
+#      Not for a private repo, where sign-off is an approving pull request review instead.
 #   4. Opens a pull request in the repo adding .github/workflows/claude-review.yml, pinned to SHA (default: this
 #      repo's latest release tag), and "/.github/ @ets-berkeley-edu/rtl-ops" to its CODEOWNERS (creating
 #      .github/CODEOWNERS if it has none). If the repo has no Dependabot config, it also adds .github/dependabot.yml
@@ -120,7 +121,11 @@ esac
 env_reviewers="$(gh api "repos/$repo/environments/$env_name" \
   --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer | (.slug // .login)] | join(",")' \
   2>/dev/null)" && env_exists=true || { env_exists=false; env_reviewers=""; }
-if $env_exists; then
+env_needed=true
+if [[ "$visibility" != "public" ]]; then
+  env_needed=false
+  echo "Private repo: sign-off is an approving pull request review, so it needs no $env_name environment."
+elif $env_exists; then
   echo "Environment $env_name: exists, required reviewers: ${env_reviewers:-none}."
   [[ -n "$env_reviewers" ]] || echo "  warning: it has no required reviewers; add the $ops_team team before merging the caller."
 fi
@@ -194,7 +199,7 @@ grep -q "@$sha" "$caller" || { echo "error: couldn't pin the caller workflow" >&
 if $dry_run; then
   python3 "$here/trust.py" check --visibility --file "$tmp/allowed-repos.txt" --denied "$tmp/denied-repos.txt"
   echo "Dry run. Would add to allowed-repos.txt:"; printf '%s\n' "$entry" | sed 's/^/  /'
-  $env_exists || echo "Would create environment $env_name in $repo: required reviewers team $ops_team, prevent self-review, no admin bypass."
+  ! $env_needed || $env_exists || echo "Would create environment $env_name in $repo: required reviewers team $ops_team, prevent self-review, no admin bypass."
   echo "Would open a pull request in $repo adding .github/workflows/claude-review.yml:"; sed 's/^/  /' "$caller"
   if [[ -n "$owners_new" ]]; then
     echo "and $([[ -n "$owners_sha" ]] && echo "changing" || echo "adding") $owners_path to:"; sed 's/^/  /' <<<"$owners_new"
@@ -223,7 +228,7 @@ echo "Allowlist pull request: $allow_pr"
 
 # 2. The sign-off environment, before the caller exists: GitHub would create a missing one with no reviewers.
 env_todo=""
-if ! $env_exists; then
+if $env_needed && ! $env_exists; then
   team_id="$(gh api "orgs/ets-berkeley-edu/teams/$ops_team" --jq .id)"
   if gh api -X PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<<"{\"prevent_self_review\": true,
        \"can_admins_bypass\": false, \"reviewers\": [{\"type\": \"Team\", \"id\": $team_id}]}"; then
