@@ -55,6 +55,9 @@ class SignoffTest(unittest.TestCase):
     def test_named_approver_passes(self):
         self.assert_passes([review("felder")])
 
+    def test_pilot_test_account_passes(self):
+        self.assert_passes([review("remillet-oss")], AUTHOR="remillet", ACTOR="remillet")
+
     def test_login_case_is_ignored(self):
         self.assert_passes([review("Felder")])
 
@@ -62,7 +65,7 @@ class SignoffTest(unittest.TestCase):
         self.assertIn("::error::Claude found", self.assert_blocked([]).stdout)
 
     def test_not_on_the_list(self):
-        self.assert_blocked([review("mlincoln"), review("remillet-oss"), review("")])
+        self.assert_blocked([review("mlincoln"), review("pauline2k"), review("")])
 
     def test_author_cannot_sign_off(self):
         self.assert_blocked([review("felder")], AUTHOR="Felder")
