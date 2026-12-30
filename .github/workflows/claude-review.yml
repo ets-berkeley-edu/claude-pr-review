@@ -294,7 +294,8 @@ jobs:
       - name: Check for a sign-off approver's review
         if: ${{ github.event.repository.private }}
         env:
-          SIGNOFF_APPROVERS: remillet felder dg-ucb
+          # remillet-oss is on the list for the cspace-solr-ucb pilot's sign-off test; remove it afterwards.
+          SIGNOFF_APPROVERS: remillet felder dg-ucb remillet-oss
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
